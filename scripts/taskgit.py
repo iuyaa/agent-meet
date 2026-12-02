@@ -82,11 +82,24 @@ def prepare(project, worktree, directory):
         raise
 
 
+def prepare_direct(project, directory):
+    """Capture baseline tree of the source repo without creating a separate worktree (for --host-ops)."""
+    head = text(project, "rev-parse", "HEAD")
+    base_tree = tree(project, directory)
+    common = str(Path(text(project, "rev-parse", "--path-format=absolute", "--git-common-dir")).resolve())
+    return {"source": str(project), "source_head": head, "common_dir": common, "worktree": str(project),
+            "branch": None, "base_tree": base_tree, "base_commit": head, "host_ops": True}
+
+
 def verify(config):
     worktree = Path(config["worktree"])
     if not worktree.is_dir() or worktree.is_symlink():
         chat.fail("original task worktree is missing or replaced")
     common = str(Path(text(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir")).resolve())
+    if config.get("host_ops"):
+        if common != config["common_dir"]:
+            chat.fail("task Git identity changed; restore the original repository before continuing")
+        return
     expected = config.get("delivery_commit") or config["base_commit"]
     if (common != config["common_dir"] or text(worktree, "symbolic-ref", "--short", "HEAD") != config["branch"]
             or text(worktree, "rev-parse", "HEAD") != expected):

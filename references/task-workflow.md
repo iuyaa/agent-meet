@@ -61,12 +61,9 @@ it. Source files already staged remain staged when results are later applied.
 
 The worktree and its local branch are retained for inspection and recovery.
 Codex uses workspace-write and explicitly registers the task worktree as its
-writable root for new and resumed sessions. On Windows, Agent-Meet inherits
-the project's ACLs for managed task directories and repairs inheritance along
-existing worktree parents inside `.agent-meet` before execution.
-Antigravity uses its native terminal sandbox and a write deny rule for the source
-tree. If a task room is inside the source tree, its Antigravity worktree goes in
-the local Agent-Meet cache so the deny rule
+writable root for new and resumed sessions. Antigravity uses its native terminal
+sandbox and a write deny rule for the source tree. If a task room is inside the source tree,
+its Antigravity worktree goes in the local Agent-Meet cache so the deny rule
 covers the source without covering the worktree. Shell commands and file edits
 depend on the worker's native permissions. The task prompt directs each worker
 to modify only the assigned worktree and leave Git delivery to the host.
@@ -178,8 +175,25 @@ python3 /path/to/agent-meet/scripts/chat.py export --room ROOM --output NEW_REPO
 
 The page shows task events, Markdown/folding, actual checks, review and whether
 changes are merely accepted or applied. Stop cancels the active managed process
-and ordinary descendants, preserving worktree, logs and native identity. The
-page remains a viewer; review and application belong to the original host.
+and ordinary descendants, preserving worktree, logs and native identity.
+
+An isolated task with a known native session also shows a task composer. This
+works with Claude Code, Codex CLI and Antigravity CLI in any host/worker pairing
+supported by `task.py`. The project and worker session come from the current task.
+**New task** resumes that session in a separate worktree. **Continue modifying the
+current task** records feedback against the displayed snapshot and reruns in the
+original worktree. Review and application remain with the original host.
+
+`task.py run` and browser submissions share a local FIFO per backend and native
+session ID. The browser shows submitting source and status, and lets the user
+cancel queued requests. Closing the tab leaves the queue intact. Opening the local
+viewer again wakes any pending browser jobs. A known Agent-Meet session lock is
+waited on. For a native CLI error or an interrupted call, inspect the task and
+native session before explicitly retrying. Browser submissions use isolated
+worktrees and are unavailable for direct host-operations tasks.
+
+Use `task.py queue --room ROOM` to find the task room for a browser submission
+before inspecting, reviewing or applying its results from the original host.
 
 On failure, `run` prints its log directory. Inspect `turn-001.stderr.txt`,
 `turn-001.result.json`, `turn-001.prompt.txt`, the current diff and task status.

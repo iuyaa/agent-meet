@@ -20,8 +20,10 @@ def control(root):
         base = Path(os.environ.get('XDG_CACHE_HOME', Path.home() / '.cache'))
     key = hashlib.sha256(os.path.normcase(str(Path(root).resolve())).encode()).hexdigest()[:20]
     directory = base / 'agent-meet' / key
-    mode = {} if os.name == 'nt' else {'mode': 0o700}
-    directory.mkdir(parents=True, exist_ok=True, **mode)
+    if os.name == 'nt':
+        directory.mkdir(parents=True, exist_ok=True)
+    else:
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     return directory
 
 

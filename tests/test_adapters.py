@@ -205,13 +205,13 @@ if mode != 'truncated':
 
 
 class CodexDesktopTests(unittest.TestCase):
-    def test_task_resume_passes_the_windows_worktree_as_its_only_extra_root(self):
+    def test_task_resume_passes_the_windows_worktree_and_task_temp_root(self):
         worktree = r'M:\Example 项目\.agent-meet\task.sqlite.worktree'
         session = '12345678-1234-4321-8abc-123456781234'
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
             args = argparse.Namespace(task_mode=True, cwd=worktree, model=None)
-            command, _ = adapters.get('codex').command(
+            command, environment = adapters.get('codex').command(
                 args, directory, directory, {'native_session_id': session},
                 ['codex'], directory / 'answer.json', {},
             )
@@ -220,7 +220,8 @@ class CodexDesktopTests(unittest.TestCase):
         self.assertEqual(parent[parent.index('--add-dir') + 1], worktree)
         roots = next(arg.split('=', 1)[1] for arg in parent
                      if arg.startswith('sandbox_workspace_write.writable_roots='))
-        self.assertEqual(json.loads(roots), [worktree])
+        self.assertEqual(json.loads(roots), [worktree, str(directory / 'tmp')])
+        self.assertEqual(environment['TMPDIR'], str(directory / 'tmp'))
         self.assertEqual(command[-2:], [session, '-'])
 
     def test_cli_precedence_and_portable_desktop_selection(self):

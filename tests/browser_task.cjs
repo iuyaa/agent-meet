@@ -87,7 +87,7 @@ let browser;
   );
   await page.locator('#expand-all').click();
   assert.equal(await page.locator('.task_result strong').first().innerText(), '实现');
-  assert.match(await page.locator('.task_result').innerText(), /尚非主持人验证/);
+  assert.match(await page.locator('.task_result').innerText(), /尚非宿主验证/);
   assert.match(await page.locator('#outcome').innerText(), /test_app.py/);
   await page.locator('.task_result .message-toggle').click();
   await page.reload();
@@ -139,13 +139,35 @@ let browser;
   );
   assert(!JSON.stringify(snapshot).includes('native_session_id'));
   assert(!JSON.stringify(snapshot).includes('stdout_file'));
+  await page.locator('#task-text').fill('用网页提交一项独立任务');
+  await page.locator('#task-submit').click();
+  const webJob = page.locator('.task-queue-item').filter({ hasText: '用网页提交一项独立任务' });
+  await webJob.getByText(/你 · 网页 → Claude · 待验收/).waitFor();
+  await webJob.getByRole('button', { name: '查看任务' }).click();
+  await page.getByRole('heading', { name: '用网页提交一项独立任务' }).waitFor();
+  assert.equal(await page.locator('#task-kind option[value="revise"]').isEnabled(), true);
+  await page.locator('#task-kind').selectOption('revise');
+  await page.locator('#task-text').fill('继续检查输入为空的情况');
+  await page.locator('#task-submit').click();
+  const rework = page.locator('.task-queue-item').filter({ hasText: '继续修改 · 用网页提交一项独立任务' });
+  await rework.getByText(/你 · 网页 → Claude · 待验收/).waitFor();
+  await page.reload();
+  await page.getByRole('heading', { name: '用网页提交一项独立任务' }).waitFor();
+  await page.locator('#task-back').click();
+  await page.getByRole('heading', { name: '任务演示：修复答案并验收' }).waitFor();
+  const calls = fs.readFileSync(path.join(root, 'calls.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(calls.length, 3);
+  assert.equal(calls[0].session, calls[1].session);
+  assert.equal(calls[1].session, calls[2].session);
+  assert.notEqual(calls[0].cwd, calls[1].cwd);
+  assert.equal(calls[1].cwd, calls[2].cwd);
   if (process.argv[2])
     await page.screenshot({ path: path.resolve(process.argv[2]), fullPage: true });
   await page.setViewportSize({ width: 390, height: 844 });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   assert.deepEqual(errors, []);
   console.log(
-    'Task browser checks passed: Markdown, state updates, folding, actual checks, acceptance/application, export, private fields, mobile layout.',
+    'Task browser checks passed: new task submissions, revisions, reload, Markdown, folding, checks, acceptance/application, export, privacy, and mobile layout.',
   );
 })()
   .finally(async () => {

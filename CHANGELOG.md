@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.19.0 — Dispatch tasks from the local task page
+
+- Submit tasks to a bound Claude Code, Codex CLI or Antigravity CLI session. The host can be any agent that can invoke the task commands.
+- Share a persistent FIFO between the browser and task commands. View and cancel queued work, and explicitly retry failed calls in the original session and worktree.
+- Resume a review result in its existing worktree, or start an independent task in a new worktree. Acceptance and application remain with the original host.
+- Update the task viewer layout and add an explicit CLI-only host-operations option for authorized work in the project root.
+
 ## 0.18.3 — Windows ACL inheritance for task worktrees
 
 - Inherit Windows ACLs when creating managed task and runtime directories.

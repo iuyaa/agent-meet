@@ -17,6 +17,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import chat
 import consult
@@ -25,9 +26,11 @@ import meeting  # A pair room can become a group while its viewer stays open.
 import peer
 import processes
 import task  # Preload all installed protocol modules before releasing the viewer lease.
+import taskqueue
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 SKILL_VERSION = (WEB.parent / "VERSION").read_text(encoding="utf-8").strip()
+VIEW_PROTOCOL = 2
 ASSETS = {"/": "index.html", "/app.js": "app.js", "/style.css": "style.css",
           "/vendor/marked-17.0.5.js": "vendor/marked-17.0.5.js",
           "/vendor/dompurify-3.4.17.js": "vendor/dompurify-3.4.17.js"}
@@ -44,6 +47,15 @@ def read_json(path):
         return {}
 
 
+def selected_room(room, selected):
+    if not selected:
+        return room
+    _, row = taskqueue.lookup(taskqueue.binding(room), selected)
+    if not row['room']:
+        chat.fail('任务工作副本尚未创建。')
+    return row['room']
+
+
 def snapshot(room):
     with chat.database(room) as conn:
         status = chat.state(conn)
@@ -58,7 +70,8 @@ def snapshot(room):
                     return [public(v) for v in value]
                 return value
             return public({"status": status, "events": events, "main": status["main"],
-                           "reviewer": status["participants"][1], "model": {}, "worker": {}, "briefing": None})
+                           "reviewer": status["participants"][1], "model": {}, "worker": {}, "briefing": None,
+                           "task_queue": taskqueue.queue_state(task.config(conn))})
         if status.get("mode") == "group":
             settings = group.config(conn)
             workers = {}
@@ -130,18 +143,23 @@ class Handler(BaseHTTPRequestHandler):
         if not self.allowed():
             return
         try:
-            if self.path == "/api/state":
-                self.respond(200, snapshot(self.server.room))
+            url = urlsplit(self.path)
+            selected = parse_qs(url.query).get('task', [None])[0]
+            if url.query and (not selected or url.path not in ('/', '/api/state', '/api/export')):
+                self.respond(404, {'error': 'not found'})
+                return
+            if url.path == "/api/state":
+                self.respond(200, snapshot(selected_room(self.server.room, selected)))
             elif self.path == "/api/health":
                 self.respond(200, {"ok": True, "pid": os.getpid()})
-            elif self.path == "/api/export":
+            elif url.path == "/api/export":
                 with tempfile.TemporaryDirectory(prefix="agent-meet-export-") as temp:
                     output = Path(temp) / "report.md"
-                    chat.export(argparse.Namespace(room=self.server.room, output=output))
+                    chat.export(argparse.Namespace(room=selected_room(self.server.room, selected), output=output))
                     self.respond(200, output.read_bytes(), "text/markdown; charset=utf-8",
                                  **{"Content-Disposition": 'attachment; filename="agent-meet-report.md"'})
-            elif self.path in ASSETS:
-                mime, content = self.server.assets[self.path]
+            elif url.path in ASSETS:
+                mime, content = self.server.assets[url.path]
                 self.respond(200, content, mime)
             else:
                 self.respond(404, {"error": "not found"})
@@ -151,13 +169,18 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.allowed():
             return
+        if self.path in ('/api/tasks', '/api/tasks/cancel', '/api/tasks/retry'):
+            self.task_action()
+            return
         # These actions have no request body and never accept arbitrary paths or commands.
         if self.headers.get("Content-Length", "0") != "0" or self.headers.get("Transfer-Encoding"):
             self.respond(400, {"error": "request body not accepted"})
             return
         try:
-            if self.path == "/api/stop":
-                result = chat.stop(argparse.Namespace(room=self.server.room, reason="用户从讨论页面停止"))
+            url = urlsplit(self.path)
+            if url.path == "/api/stop":
+                selected = parse_qs(url.query).get('task', [None])[0]
+                result = chat.stop(argparse.Namespace(room=selected_room(self.server.room, selected), reason="用户从讨论页面停止"))
                 self.respond(200, result)
             elif self.path == "/api/shutdown":
                 self.respond(200, {"ok": True})
@@ -166,6 +189,41 @@ class Handler(BaseHTTPRequestHandler):
                 self.respond(404, {"error": "not found"})
         except (chat.ChatError, OSError, ValueError, sqlite3.Error) as exc:
             self.respond(500, {"error": str(exc)})
+
+    def task_action(self):
+        if self.headers.get('Origin') != self.server.origin or self.headers.get('Transfer-Encoding'):
+            self.respond(403, {'error': '任务提交仅接受本地页面请求。'})
+            return
+        try:
+            size = int(self.headers.get('Content-Length', '0'))
+            if not 0 < size <= 40000 or self.headers.get_content_type() != 'application/json':
+                raise ValueError()
+            self.connection.settimeout(3)
+            body = json.loads(self.rfile.read(size))
+            if not isinstance(body, dict) or not isinstance(body.get('id'), str):
+                raise ValueError()
+            base = self.server.room
+            value = taskqueue.binding(base)
+            if self.path == '/api/tasks/cancel':
+                taskqueue.cancel(value, body['id'])
+                self.respond(200, {'ok': True})
+                return
+            if self.path == '/api/tasks/retry':
+                if not isinstance(body.get('previous'), str):
+                    raise ValueError()
+                self.respond(202, taskqueue.retry(value, body['previous'], body['id']))
+                return
+            selected = body.get('task')
+            if selected is not None and not isinstance(selected, str):
+                raise ValueError()
+            result = taskqueue.submit(selected_room(base, selected), body.get('text'), body.get('kind'), body.get('snapshot'), body['id'])
+            self.respond(202, result)
+        except chat.ChatError as exc:
+            self.respond(409, {'error': str(exc)})
+        except (TypeError, ValueError):
+            self.respond(400, {'error': '任务请求格式或大小无效。'})
+        except (OSError, sqlite3.Error):
+            self.respond(503, {'error': '暂时无法处理任务，请保留内容后重试。'})
 
 
 def request(info, path, method="GET"):
@@ -205,14 +263,14 @@ def serve(room, run_id):
     with peer.participant_lock(root):
         snapshot(room)
         with Viewer(room) as server:
-            # No installed code/assets are read after startup. Normal project-local
-            # viewers can remain open through an update; legacy in-skill room data
-            # keeps the lease because copying a live SQLite file would be unsafe.
+            # The viewer preloads its code and assets. Detached task runners take
+            # their own lease. Legacy in-skill rooms keep the viewer lease because
+            # copying a live SQLite file would be unsafe.
             if WEB.parent not in Path(room).resolve().parents and chat._installation_lease:
                 chat._installation_lease.close()
             info = {"state": "running", "pid": os.getpid(), "origin": server.origin,
                     "token": server.token, "url": server.origin + "/#" + server.token,
-                    "run_id": run_id, "skill_version": SKILL_VERSION}
+                    "run_id": run_id, "skill_version": SKILL_VERSION, "protocol": VIEW_PROTOCOL}
             peer.write_json(root / "status.json", info)
             if os.name != "nt":
                 (root / "status.json").chmod(0o600)
@@ -226,14 +284,16 @@ def serve(room, run_id):
 
 
 def start(args):
-    snapshot(args.room)
+    state = snapshot(args.room)
+    if state.get('task_queue') is not None:
+        taskqueue.kick(args.room)
     root = directory(args.room)
     root.mkdir(parents=True, exist_ok=True)
     if os.name != "nt":
         root.chmod(0o700)
     with peer.participant_lock(root / "launcher"):
         info = running(args.room)
-        if info and info.get("skill_version") != SKILL_VERSION:
+        if info and (info.get("skill_version") != SKILL_VERSION or info.get("protocol") != VIEW_PROTOCOL):
             request(info, "/api/shutdown", "POST")
             until = time.monotonic() + 4
             while running(args.room) and time.monotonic() < until:

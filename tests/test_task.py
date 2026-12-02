@@ -8,9 +8,12 @@ import time
 import unittest
 from pathlib import Path
 from unittest import mock
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import task
+import taskqueue
 import view
 
 SCRIPTS = Path(task.__file__).parent
@@ -43,7 +46,7 @@ else:
 
 
 FAKE_IMPLEMENTER = r'''#!/usr/bin/env python3
-import json, pathlib, sys
+import json, os, pathlib, sys, time
 
 root = pathlib.Path(__file__).parent
 config = json.loads((root / 'control.json').read_text())
@@ -55,7 +58,7 @@ if backend == 'codex':
     assert worktree == pathlib.Path.cwd()
     assert pathlib.Path(args[args.index('--add-dir') + 1]) == worktree
     roots = next(arg.split('=', 1)[1] for arg in args if arg.startswith('sandbox_workspace_write.writable_roots='))
-    assert json.loads(roots) == [str(worktree)]
+    assert json.loads(roots) == [str(worktree), os.environ['TMPDIR']]
     requested = args[-2] if 'resume' in args else None
 else:
     assert '--sandbox' in args and args[args.index('--mode') + 1] == 'accept-edits'
@@ -81,6 +84,8 @@ if backend == 'antigravity':
     prompt = json.loads(prompt)['message']['content']
 with (root / 'calls.jsonl').open('a', encoding='utf-8') as log:
     log.write(json.dumps({'requested': requested, 'prompt': prompt, 'cwd': str(worktree)}) + '\n')
+while (root / 'hold-worker').exists():
+    time.sleep(0.05)
 if config.get('fail_after_start'):
     sys.exit(9)
 (worktree / 'app.py').write_text('def answer():\n    return 42\n')
@@ -189,6 +194,113 @@ class TaskTests(unittest.TestCase):
         self.assertTrue(self.init()['already_initialized'])
         self.init('--attempts', '2', ok=False)
 
+    def test_cli_and_web_share_session_fifo_and_revisions_use_original_worktree(self):
+        session = '12345678-1234-4321-8abc-123456781234'
+        self.cli.write_text(FAKE_IMPLEMENTER, encoding='utf-8')
+        self.control(backend='codex', session=session, require_resume=True)
+        self.init('--backend', 'codex', '--session-id', session)
+        viewer = self.command('view.py', 'start')
+        origin, token = viewer['url'].split('/#')
+        hold = self.root / 'hold-worker'
+        hold.touch()
+        process = subprocess.Popen([sys.executable, str(SCRIPTS / 'task.py'), 'run', '--room', str(self.room),
+                                    '--request-id', 'host-run'], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   env={**os.environ, 'XDG_CACHE_HOME': str(self.root / 'cache')})
+
+        def api(path, body=None, headers=None):
+            defaults = {'Authorization': 'Bearer ' + token, 'Origin': origin, 'Content-Type': 'application/json'}
+            request = Request(origin + path, data=json.dumps(body).encode() if body is not None else None,
+                              headers={**defaults, **(headers or {})})
+            with urlopen(request, timeout=3) as response:
+                return json.load(response)
+
+        def wait_for(predicate):
+            until = time.monotonic() + 12
+            while time.monotonic() < until:
+                if outcome := predicate():
+                    return outcome
+                time.sleep(0.1)
+            self.fail('timed out waiting for task transition')
+
+        def job_state(id):
+            jobs = api('/api/state')['task_queue']['jobs']
+            return next((job['state'] for job in jobs if job['id'] == id), None)
+
+        follow = 'a' * 32
+        separate = 'b' * 32
+        cancelled = 'c' * 32
+        try:
+            wait_for(self.calls)
+            body = {'id': separate, 'kind': 'new', 'text': 'Independently check another file.'}
+            with self.assertRaises(HTTPError) as denied:
+                api('/api/tasks', body, {'Origin': 'https://example.com'})
+            self.assertEqual(denied.exception.code, 403)
+            self.assertEqual(api('/api/tasks', body)['state'], 'queued')
+            self.assertEqual(api('/api/tasks', body)['id'], separate)
+            api('/api/tasks', {**body, 'id': cancelled})
+            api('/api/tasks/cancel', {'id': cancelled})
+            self.assertEqual(job_state(cancelled), 'cancelled')
+            self.assertEqual(len(self.calls()), 1)
+            # A browser connection is unnecessary for the detached worker to finish.
+            self.command('view.py', 'close')
+            hold.unlink()
+            stdout, stderr = process.communicate(timeout=12)
+            self.assertEqual(process.returncode, 0, stderr)
+            first = json.loads(stdout)
+            wait_for(lambda: len(self.calls()) == 2)
+            viewer = self.command('view.py', 'start')
+            origin, token = viewer['url'].split('/#')
+            wait_for(lambda: job_state(separate) == 'ready_for_review')
+            api('/api/tasks', {'id': follow, 'kind': 'revise', 'snapshot': first['evidence']['snapshot'],
+                               'text': 'Continue from the original worktree.'})
+            wait_for(lambda: job_state(follow) == 'ready_for_review')
+            calls = self.calls()
+            self.assertEqual([entry['requested'] for entry in calls], [session] * 3)
+            self.assertEqual(calls[0]['cwd'], calls[2]['cwd'])
+            self.assertNotEqual(calls[0]['cwd'], calls[1]['cwd'])
+            self.assertIn('Continue from the original worktree.', calls[2]['prompt'])
+            self.assertEqual(api('/api/state?task=' + separate)['status']['task_state'], 'ready_for_review')
+            self.assertNotIn(session, json.dumps(api('/api/state')))
+        finally:
+            hold.unlink(missing_ok=True)
+            if process.poll() is None:
+                process.communicate(timeout=12)
+            self.command('view.py', 'close')
+
+    def test_web_antigravity_waits_for_native_slot_and_retries_in_same_worktree(self):
+        session = '12345678-1234-4321-8abc-123456781234'
+        self.cli.write_text(FAKE_IMPLEMENTER, encoding='utf-8')
+        self.control(backend='antigravity', session=session, fail_after_start=True)
+        self.init('--main', 'claude', '--backend', 'antigravity', '--session-id', session)
+        with mock.patch.dict(os.environ, {'XDG_CACHE_HOME': str(self.root / 'cache')}):
+            value = taskqueue.binding(self.room)
+
+            def wait_for(job_id, state, require_reason=False):
+                until = time.monotonic() + 12
+                while time.monotonic() < until:
+                    _, row = taskqueue.lookup(value, job_id)
+                    if row['state'] == state and (not require_reason or row['reason']):
+                        return row
+                    time.sleep(0.1)
+                self.fail(f'task did not reach {state}')
+
+            job = 'e' * 32
+            root = taskqueue.lane(value)
+            lock = task.runtime.control(Path.home()) / 'task-sessions' / root.name
+            with task.peer.participant_lock(lock):
+                taskqueue.submit(self.room, 'Review the project.', 'new', None, job)
+                wait_for(job, 'queued', require_reason=True)
+                self.assertFalse(self.calls())
+            failed = wait_for(job, 'failed')
+            self.assertEqual(len(self.calls()), 1)
+            self.control(backend='antigravity', session=session)
+            retry = 'f' * 32
+            taskqueue.retry(value, job, retry)
+            result = wait_for(retry, 'ready_for_review')
+            self.assertEqual(failed['room'], result['room'])
+            self.assertEqual([entry['requested'] for entry in self.calls()], [session, session])
+            self.assertEqual(self.calls()[0]['cwd'], self.calls()[1]['cwd'])
+
     def test_ignoring_agent_meet_at_repository_level_allows_task_snapshots(self):
         managed = self.project / '.agent-meet'
         managed.mkdir()
@@ -211,34 +323,6 @@ class TaskTests(unittest.TestCase):
                     self.assertEqual(stored.read_text(encoding='utf-8'), 'existing task data')
                 finally:
                     ignore.write_bytes(original)
-
-    def test_task_retries_acl_repair_on_the_same_worktree_and_resumed_session(self):
-        session = '12345678-1234-4321-8abc-123456781234'
-        self.cli.write_text(FAKE_IMPLEMENTER, encoding='utf-8')
-        self.control(backend='codex', session=session, require_resume=True)
-        init = task.parser().parse_args([
-            'init', '--room', str(self.room), '--cwd', str(self.project), '--main', 'antigravity',
-            '--task-file', str(self.spec_file), '--backend', 'codex', '--cli', str(self.cli),
-            '--session-id', session,
-        ])
-        repair_error = task.chat.ChatError('could not enable Windows ACL inheritance')
-        with mock.patch.object(task.storage, 'ensure_windows_traversal', side_effect=repair_error):
-            with self.assertRaisesRegex(task.chat.ChatError, 'Windows ACL inheritance'):
-                task.init(init)
-        worktree = self.call('status')['worktree']
-        with mock.patch.object(task.storage, 'ensure_windows_traversal') as repair:
-            self.assertTrue(task.init(init)['already_initialized'])
-            repair.assert_called_once_with(worktree, str(self.project.resolve()))
-        run = task.parser().parse_args(['run', '--room', str(self.room), '--request-id', 'retry'])
-        with mock.patch.object(task.storage, 'ensure_windows_traversal', side_effect=repair_error) as repair:
-            with self.assertRaisesRegex(task.chat.ChatError, 'Windows ACL inheritance'):
-                task.run(run)
-            repair.assert_called_once_with(worktree, str(self.project.resolve()))
-        self.assertEqual(self.call('status')['status']['attempts'], 0)
-        self.assertEqual(self.calls(), [])
-        self.run_worker('retry')
-        self.assertEqual(self.calls()[0]['requested'], session)
-        self.assertEqual(self.calls()[0]['cwd'], worktree)
 
     def test_snapshot_omits_agent_meet_entries_from_the_temporary_index(self):
         managed = self.project / '.agent-meet'

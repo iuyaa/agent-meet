@@ -45,13 +45,21 @@ class Legacy:
         elif backend == "codex":
             schema_path = run_directory / "response-schema.json"
             write_json(schema_path, RESPONSE_SCHEMA)
+            host_ops = task and getattr(args, "task_host_ops", False)
+            sandbox = "danger-full-access" if host_ops else ("workspace-write" if task else "read-only")
             # Parent exec flags also apply to resume with an explicitly chosen cwd.
-            command = prefix + ["exec", "--sandbox", "workspace-write" if task else "read-only", "--cd", args.cwd,
+            command = prefix + ["exec", "--sandbox", sandbox, "--cd", args.cwd,
                                 "-c", 'approval_policy="never"']
-            if task:
-                # Declare the task root explicitly for resumed sessions and Windows sandbox setup.
-                roots = json.dumps([args.cwd], ensure_ascii=False)
-                command += ["--add-dir", args.cwd, "-c", f"sandbox_workspace_write.writable_roots={roots}"]
+            environment = None
+            if task and not host_ops:
+                # Enable network and a task-local writable temp dir for worktree builds/tests.
+                tmp_dir = run_directory / "tmp"
+                tmp_dir.mkdir(exist_ok=True)
+                roots = json.dumps([args.cwd, str(tmp_dir)], ensure_ascii=False)
+                command += ["--add-dir", args.cwd, "--add-dir", str(tmp_dir),
+                            "-c", f"sandbox_workspace_write.writable_roots={roots}",
+                            "-c", "sandbox_workspace_write.network_access=true"]
+                environment = dict(os.environ, TMP=str(tmp_dir), TEMP=str(tmp_dir), TMPDIR=str(tmp_dir))
             if getattr(args, "model", None):
                 command += ["--model", args.model]
             if info.get("native_session_id"):
@@ -61,6 +69,7 @@ class Legacy:
             if info.get("native_session_id"):
                 command += [info["native_session_id"]]
             command += ["-"]
+            return command, environment
         return command, None
 
     def started_session(self, output_path, directory, info):

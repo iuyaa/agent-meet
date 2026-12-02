@@ -17,10 +17,88 @@ function engineName(backend) {
 }
 
 const $ = (id) => document.getElementById(id);
+// Theme toggle (light/dark) persisted in localStorage
+(function initTheme() {
+  const saved = localStorage.getItem('agent-meet-theme');
+  const preferred =
+    saved || (window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+  document.documentElement.dataset.theme = preferred;
+  const syncBtn = () => {
+    const btn = $('theme-toggle');
+    if (!btn) return;
+    const dark = document.documentElement.dataset.theme === 'dark';
+    btn.textContent = dark ? '☀ 亮色' : '◐ 暗色';
+  };
+  syncBtn();
+  $('theme-toggle')?.addEventListener('click', () => {
+    const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    document.documentElement.dataset.theme = next;
+    try {
+      localStorage.setItem('agent-meet-theme', next);
+    } catch (_) {}
+    syncBtn();
+  });
+})();
+
+function formatElapsed(isoTime) {
+  const start = Date.parse(isoTime);
+  if (!Number.isFinite(start)) return '';
+  const secs = Math.max(0, Math.floor((Date.now() - start) / 1000));
+  const m = String(Math.floor(secs / 60)).padStart(2, '0');
+  const s = String(secs % 60).padStart(2, '0');
+  return `${m}:${s}`;
+}
+
+function attachCopyButton(pre) {
+  if (pre.parentElement?.classList.contains('code-wrap')) return;
+  const wrap = node('div', undefined, 'code-wrap');
+  const btn = node('button', '复制', 'copy-btn');
+  btn.type = 'button';
+  btn.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(pre.textContent || '');
+      btn.textContent = '已复制';
+      setTimeout(() => {
+        btn.textContent = '复制';
+      }, 1500);
+    } catch (_) {
+      btn.textContent = '复制失败';
+    }
+  });
+  pre.replaceWith(wrap);
+  wrap.append(pre, btn);
+}
+
+function fileChips(parent, title, files) {
+  if (title) parent.append(node('h3', title));
+  if (!files || !files.length) {
+    parent.append(node('p', '无改动文件', 'muted'));
+    return;
+  }
+  const wrap = node('div', undefined, 'file-chips');
+  files.forEach((f) => wrap.append(node('span', f, 'file-chip')));
+  parent.append(wrap);
+}
+
+function checklist(parent, title, items, checked = false) {
+  if (title) parent.append(node('h3', title));
+  if (!items || !items.length) {
+    parent.append(node('p', '未提供', 'muted'));
+    return;
+  }
+  const ul = node('ul', undefined, 'checklist' + (checked ? ' done' : ''));
+  items.forEach((item) => {
+    const li = node('li');
+    li.append(node('span', checked ? '✓' : '', 'check-box'), markdown(item));
+    ul.append(li);
+  });
+  parent.append(ul);
+}
+
 const fragment = location.hash.slice(1);
 if (/^[A-Za-z0-9_-]{40,}$/.test(fragment)) {
   sessionStorage.setItem('agent-chat-token', fragment);
-  history.replaceState(null, '', location.pathname);
+  history.replaceState(null, '', location.pathname + location.search);
 }
 const token = sessionStorage.getItem('agent-chat-token') || '';
 let lastEvents = '',
@@ -141,6 +219,9 @@ function markdown(text, cls = '') {
       table.replaceWith(scroll);
       scroll.append(table);
     }
+    for (const pre of el.querySelectorAll('pre')) {
+      attachCopyButton(pre);
+    }
   } catch (_) {
     // Rendering failures must not hide an agent's message or interrupt the discussion.
     el.textContent = String(text);
@@ -148,10 +229,13 @@ function markdown(text, cls = '') {
   }
   return el;
 }
-async function api(path, method = 'GET') {
+async function api(path, method = 'GET', body) {
+  const headers = { Authorization: 'Bearer ' + token };
+  if (body) headers['Content-Type'] = 'application/json';
   const response = await fetch(path, {
     method,
-    headers: { Authorization: 'Bearer ' + token },
+    headers,
+    body: body ? JSON.stringify(body) : undefined,
     cache: 'no-store',
   });
   if (!response.ok) {
@@ -232,6 +316,42 @@ function assessmentView(value) {
 function message(event, data) {
   const role = data.roles?.find((role) => role.id === event.sender);
   const reviewer = role ? event.sender !== data.main : event.sender === data.reviewer;
+  const isTask = data.status.mode === 'task';
+  const worker = engineName(data.status.backend || 'claude');
+  // Compact single-line milestone row for lightweight task lifecycle events
+  if (
+    isTask &&
+    ((event.kind === 'task_started' && !event.body.feedback) || event.kind === 'task_applied')
+  ) {
+    const el = node('article', undefined, 'message milestone ' + event.kind);
+    el.id = 'event-' + event.id;
+    const isApplied = event.kind === 'task_applied';
+    el.append(node('div', isApplied ? '✓' : '▶', 'avatar'));
+    const bar = node('div', undefined, 'milestone-bar ' + (isApplied ? 'ok' : 'info'));
+    bar.append(
+      node('span', isApplied ? '已合回主仓' : '开始执行', 'milestone-badge'),
+      node(
+        'span',
+        isApplied
+          ? `已应用 ${(event.body.changed_files || []).length} 个变更文件到原项目`
+          : `第 ${event.body.attempt} 次尝试 · ${worker} 启动中`,
+        'milestone-text',
+      ),
+    );
+    const meta = node('span', undefined, 'milestone-meta');
+    const time = node(
+      'time',
+      new Date(event.created).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    );
+    time.dateTime = event.created;
+    time.title = new Date(event.created).toLocaleString();
+    const id = node('a', '#' + event.id, 'event-id');
+    id.href = '#event-' + event.id;
+    meta.append(time, id);
+    bar.append(meta);
+    el.append(bar);
+    return el;
+  }
   const el = node('article', undefined, 'message ' + (reviewer ? 'reviewer ' : '') + event.kind);
   el.id = 'event-' + event.id;
   el.append(
@@ -239,8 +359,7 @@ function message(event, data) {
   );
   const content = node('div');
   const meta = node('div', undefined, 'message-meta');
-  const isTask = data.status.mode === 'task';
-  const name = isTask && reviewer ? engineName(data.status.backend || 'claude') : role ? role.title : engineName(event.sender);
+  const name = isTask && reviewer ? worker : role ? role.title : engineName(event.sender);
   meta.append(
     node('span', name, 'sender'),
     node(
@@ -368,10 +487,16 @@ function message(event, data) {
   }
   const preview = node(
     'div',
-    body.textContent.trim().slice(0, 180) + (body.textContent.length > 180 ? '…' : ''),
+    (event.kind === 'task_created' ? '初始任务规格已同步到右侧栏 · 点击展开全文' : body.textContent.trim().slice(0, 180) + (body.textContent.length > 180 ? '…' : '')),
     'message-preview',
   );
+  preview.addEventListener('click', () => {
+    foldState.events[event.id] = false;
+    foldMessage(el, false);
+    saveFolds();
+  });
   const toggle = node('button', '折叠', 'message-toggle');
+  toggle.type = 'button';
   toggle.setAttribute('aria-controls', body.id);
   toggle.addEventListener('click', () => {
     const collapsed = !body.hidden;
@@ -392,7 +517,9 @@ function message(event, data) {
   content.append(bubble);
   el.append(content);
   const long =
-    JSON.stringify(event.body).length > 1200 || String(event.body).split('\n').length > 18;
+    event.kind === 'task_created' ||
+    JSON.stringify(event.body).length > 1200 ||
+    String(event.body).split('\n').length > 18;
   foldMessage(
     el,
     foldState.events[event.id] ?? (foldState.mode ? foldState.mode === 'collapsed' : long),
@@ -473,45 +600,79 @@ function taskEvent(event, worker) {
     failed: '调用未完成',
     extended: '追加任务预算',
   };
+  if (event.kind === 'task_result') {
+    const header = node('div', undefined, 'card-header-row');
+    const isBlocked = b.worker_report.status === 'blocked';
+    header.append(
+      node('span', labels.result, 'status-badge info'),
+      node(
+        'span',
+        isBlocked ? '受阻 · 需宿主介入' : '待宿主验收',
+        'status-badge ' + (isBlocked ? 'warn' : ''),
+      ),
+    );
+    el.append(header, markdown(b.worker_report.summary, 'summary'));
+    if (b.git.changed_files?.length) fileChips(el, 'Git 记录的改动文件', b.git.changed_files);
+    if (b.worker_report.tests?.length) list(el, worker + ' 报告的检查（尚非宿主验证）', b.worker_report.tests);
+    if (b.worker_report.remaining_issues?.length) list(el, '剩余问题', b.worker_report.remaining_issues);
+    if (b.git.stat && b.git.stat.trim()) {
+      const statDetails = node('details');
+      statDetails.append(node('summary', '查看 Diff 统计'), markdown('```text\n' + b.git.stat + '\n```'));
+      el.append(statDetails);
+    }
+    return el;
+  }
+  if (event.kind === 'task_check') {
+    const header = node('div', undefined, 'card-header-row');
+    header.append(
+      node('span', b.passed ? '✓ 宿主检查通过' : '✕ 宿主检查未通过', 'status-badge ' + (b.passed ? '' : 'danger')),
+      node('span', 'exit ' + b.exit_code, 'status-badge ' + (b.exit_code === 0 ? 'info' : 'danger')),
+    );
+    el.append(header, node('div', (b.argv || []).join(' '), 'cmd-bar'));
+    if (b.error) el.append(markdown(b.error));
+    const combined = [b.stdout, b.stderr].filter(Boolean).join('\n').trim();
+    if (combined) {
+      const log = node('details');
+      log.open = !b.passed;
+      const pre = node('pre', combined, 'terminal-pre');
+      log.append(node('summary', '查看终端输出'), pre);
+      attachCopyButton(pre);
+      if (b.stdout_truncated || b.stderr_truncated)
+        log.append(node('p', '输出已截断，完整日志由原主持人在本地查看。', 'muted'));
+      el.append(log);
+    }
+    if (b.snapshot !== b.after_snapshot)
+      el.append(node('p', '检查修改了文件，需重新检查当前快照。', 'notice'));
+    return el;
+  }
+  if (event.kind === 'task_review') {
+    const accepted = b.decision === 'accept';
+    const header = node('div', undefined, 'card-header-row');
+    header.append(
+      node(
+        'span',
+        accepted ? '✓ 宿主验收通过' : '↻ 要求原会话返工',
+        'status-badge ' + (accepted ? '' : 'warn'),
+      ),
+    );
+    el.append(header, markdown(b.comment));
+    if (b.no_check_reason) el.append(markdown('未运行检查的理由：' + b.no_check_reason));
+    return el;
+  }
+  if (event.kind === 'task_failed') {
+    const header = node('div', undefined, 'card-header-row');
+    header.append(node('span', '✕ 调用未完成', 'status-badge danger'));
+    el.append(header, markdown(b.summary), markdown(b.reason));
+    return el;
+  }
   el.append(node('div', labels[event.kind.slice(5)] || event.kind, 'proposal-label'));
   if (event.kind === 'task_created') {
     el.append(markdown(b.spec.instructions), markdown(b.spec.context));
     list(el, '约束', b.spec.constraints);
-    list(el, '验收标准', b.spec.acceptance_criteria);
-  } else if (event.kind === 'task_result') {
-    el.append(markdown(b.worker_report.summary));
-    list(el, worker + ' 报告的检查（尚非主持人验证）', b.worker_report.tests);
-    list(el, '剩余问题', b.worker_report.remaining_issues);
-    list(el, 'Git 记录的改动文件', b.git.changed_files);
-    el.append(markdown('```text\n' + b.git.stat + '\n```'));
-  } else if (event.kind === 'task_check') {
-    el.append(
-      node('strong', b.passed ? '检查通过' : '检查未通过'),
-      node('p', '退出码：' + b.exit_code),
-      node('code', JSON.stringify(b.argv)),
-    );
-    if (b.error) el.append(markdown(b.error));
-    const log = node('details');
-    log.append(node('summary', '查看检查输出'), node('pre', b.stdout + '\n' + b.stderr));
-    if (b.stdout_truncated || b.stderr_truncated)
-      log.append(node('p', '输出已截断，完整日志由原主持人在本地查看。', 'muted'));
-    el.append(log);
-    if (b.snapshot !== b.after_snapshot)
-      el.append(node('p', '检查修改了文件，需重新检查当前快照。'));
-  } else if (event.kind === 'task_review') {
-    el.append(
-      node(
-        'strong',
-        b.decision === 'accept' ? '验收通过 · 等待应用' : '要求返工 · 恢复原 ' + worker + ' 会话',
-      ),
-      markdown(b.comment),
-    );
-    if (b.no_check_reason) el.append(markdown('未运行检查的理由：' + b.no_check_reason));
+    checklist(el, '验收标准', b.spec.acceptance_criteria, false);
   } else if (event.kind === 'task_started') {
     el.append(node('p', '第 ' + b.attempt + ' 次执行'));
     if (b.feedback) el.append(markdown(b.feedback.comment));
-  } else if (event.kind === 'task_failed') {
-    el.append(markdown(b.summary), markdown(b.reason));
   } else if (event.kind === 'task_extended') {
     el.append(
       node('p', '追加 ' + b.attempts + ' 次执行，' + b.minutes + ' 分钟'),
@@ -519,23 +680,243 @@ function taskEvent(event, worker) {
     );
   } else if (event.kind === 'task_applied') {
     el.append(markdown(b.note));
-    list(el, '已应用文件', b.changed_files);
+    fileChips(el, '已应用文件', b.changed_files);
   }
   return el;
 }
 
+function renderTaskOverview(s, events, worker) {
+  const host = $('task-overview');
+  host.hidden = false;
+  const isOps = Boolean(s.host_ops);
+  const checks = s.checks || [];
+  const passedChecks = checks.filter((c) => c.passed).length;
+  const failedChecks = checks.length - passedChecks;
+  const state = s.task_state;
+  const stepStates = [
+    'done',
+    state === 'running'
+      ? 'active'
+      : state === 'blocked'
+        ? 'warn'
+        : state === 'failed'
+          ? 'danger'
+          : ['ready_for_review', 'changes_requested', 'accepted'].includes(state)
+            ? 'done'
+            : '',
+    checks.length
+      ? failedChecks > 0 && state !== 'accepted'
+        ? 'warn'
+        : 'done'
+      : state === 'ready_for_review'
+        ? 'active'
+        : '',
+    s.applied || (state === 'accepted' && isOps)
+      ? 'done'
+      : state === 'accepted'
+        ? 'active'
+        : '',
+  ];
+  const stepLabels = [
+    '任务创建',
+    worker + ' 执行',
+    '宿主检查',
+    isOps ? '验收闭环' : '验收 / 合入',
+  ];
+  const stepper = node('div', undefined, 'stepper');
+  stepLabels.forEach((txt, i) => {
+    const item = node('div', undefined, 'step-item ' + stepStates[i]);
+    const dotText =
+      stepStates[i] === 'done'
+        ? '✓'
+        : stepStates[i] === 'warn'
+          ? '!'
+          : stepStates[i] === 'danger'
+            ? '×'
+            : String(i + 1);
+    item.append(node('span', dotText, 'step-dot'), node('span', txt));
+    stepper.append(item);
+  });
+  const kpis = node('div', undefined, 'kpi-strip');
+  const addPill = (label, val, cls = '') => {
+    const p = node('span', undefined, 'kpi-pill ' + cls);
+    p.append(document.createTextNode(label + ' '), node('strong', String(val)));
+    kpis.append(p);
+  };
+  addPill('模式', isOps ? '宿主机运维 (host-ops)' : '隔离工作树', isOps ? 'ops' : '');
+  addPill('尝试', `${s.attempts} / ${s.max_attempts}`);
+  addPill('改动文件', (s.changed_files || []).length);
+  addPill(
+    '宿主检查',
+    checks.length ? `${passedChecks} 通过${failedChecks ? ` / ${failedChecks} 失败` : ''}` : '待运行',
+    passedChecks > 0 && failedChecks === 0 ? 'pass' : '',
+  );
+  if (s.snapshot) addPill('快照', s.snapshot.slice(0, 8));
+  host.replaceChildren(stepper, kpis);
+}
+
+let selectedTask = new URLSearchParams(location.search).get('task');
+let currentTaskState;
+let queueSignature;
+let pendingSubmission;
+let revisionSnapshot;
+
+function taskPath(path) {
+  return selectedTask ? `${path}?task=${encodeURIComponent(selectedTask)}` : path;
+}
+
+async function showTask(id) {
+  const url = new URL(location.href);
+  if (id) url.searchParams.set('task', id);
+  else url.searchParams.delete('task');
+  history.replaceState(null, '', url);
+  selectedTask = id;
+  $('task-kind').value = 'new';
+  revisionSnapshot = null;
+  $('task-submit').disabled = true;
+  lastEvents = '';
+  try {
+    await refreshState();
+  } catch (error) {
+    failure(error);
+  }
+}
+
+function renderTaskQueue(queue, state, worker) {
+  currentTaskState = state;
+  $('task-compose').hidden = !queue;
+  $('task-queue-panel').hidden = !queue && !selectedTask;
+  $('task-back').hidden = !selectedTask;
+  document.querySelector('.compose-hint').hidden = Boolean(queue);
+  if (!queue) {
+    $('task-queue').replaceChildren();
+    queueSignature = undefined;
+    return;
+  }
+  $('task-submit').disabled = $('task-compose').getAttribute('aria-busy') === 'true';
+  $('task-target').textContent = `发给 ${worker} · ${queue.project}`;
+  const canRevise = state.phase !== 'closed' && Boolean(state.snapshot) &&
+    ['ready_for_review', 'blocked'].includes(state.task_state);
+  $('task-kind').options[1].disabled = !canRevise;
+  const signature = JSON.stringify([selectedTask, queue.jobs]);
+  if (signature === queueSignature) return;
+  const labels = {
+    queued: '排队中', running: '执行中', ready_for_review: '待验收', blocked: '受阻',
+    cancelled: '已取消', failed: '执行未完成', interrupted: '已中断',
+  };
+  const rows = queue.jobs.map((job) => {
+    const row = node('li', undefined, 'task-queue-item');
+    const controls = node('div', undefined, 'task-queue-actions');
+    const source = job.origin === 'web' ? '你 · 网页' : job.sender;
+    row.append(node('strong', job.title), node('span', `${source} → ${worker} · ${labels[job.state] || job.state}`));
+    if (job.reason) row.append(node('p', job.reason));
+    if (job.has_room && job.id !== selectedTask) {
+      const open = node('button', '查看任务');
+      open.addEventListener('click', () => showTask(job.id));
+      controls.append(open);
+    }
+    if (job.state === 'queued') {
+      const cancel = node('button', '取消');
+      cancel.addEventListener('click', async () => {
+        cancel.disabled = true;
+        try {
+          await api('/api/tasks/cancel', 'POST', { id: job.id });
+          await refreshState();
+        } catch (error) {
+          taskSubmitStatus(error.message);
+        } finally {
+          cancel.disabled = false;
+        }
+      });
+      controls.append(cancel);
+    }
+    if (job.retryable) {
+      const retry = node('button', '重试');
+      retry.addEventListener('click', async () => {
+        if (!window.confirm('上次调用可能留下了改动。确认检查过工作副本，并在同一会话重试？')) return;
+        retry.disabled = true;
+        try {
+          await api('/api/tasks/retry', 'POST', {
+            previous: job.id, id: crypto.randomUUID().replaceAll('-', ''),
+          });
+          await refreshState();
+        } catch (error) {
+          taskSubmitStatus(error.message);
+        } finally {
+          retry.disabled = false;
+        }
+      });
+      controls.append(retry);
+    }
+    row.append(controls);
+    return row;
+  });
+  const list = node('ol', undefined, 'task-queue-list');
+  list.append(...rows);
+  $('task-queue').replaceChildren(list);
+  if (!rows.length) $('task-queue').append(node('p', '暂无排队记录', 'muted'));
+  queueSignature = signature;
+}
+
+function taskSubmitStatus(text) {
+  $('task-submit-status').hidden = !text;
+  $('task-submit-status').textContent = text;
+}
+
+$('task-back').addEventListener('click', () => showTask(null));
+$('task-kind').addEventListener('change', () => {
+  revisionSnapshot = $('task-kind').value === 'revise' ? currentTaskState.snapshot : null;
+});
+$('task-compose').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const text = $('task-text').value.trim();
+  if (!text || form.getAttribute('aria-busy') === 'true') return;
+  const kind = $('task-kind').value;
+  if (kind === 'revise' && ($('task-kind').options[1].disabled || revisionSnapshot !== currentTaskState.snapshot)) {
+    taskSubmitStatus('结果已更新，请查看最新结果并重新选择任务方式。');
+    $('task-kind').value = 'new';
+    return;
+  }
+  const body = { text, kind, task: selectedTask, snapshot: kind === 'revise' ? revisionSnapshot : null };
+  const signature = JSON.stringify(body);
+  if (!pendingSubmission || pendingSubmission.signature !== signature) {
+    pendingSubmission = { signature, id: crypto.randomUUID().replaceAll('-', '') };
+  }
+  const submission = pendingSubmission;
+  form.setAttribute('aria-busy', 'true');
+  $('task-submit').disabled = true;
+  $('task-text').readOnly = true;
+  taskSubmitStatus('正在提交…');
+  try {
+    await api('/api/tasks', 'POST', { ...body, id: submission.id });
+    $('task-text').value = '';
+    $('task-kind').value = 'new';
+    pendingSubmission = null;
+    taskSubmitStatus('已提交，执行状态见任务队列。');
+    await refreshState();
+  } catch (error) {
+    taskSubmitStatus(error.message);
+  } finally {
+    form.removeAttribute('aria-busy');
+    $('task-text').readOnly = false;
+    $('task-submit').disabled = false;
+  }
+});
+
 function renderTask(data) {
   const s = data.status;
   const worker = engineName(s.backend || 'claude');
+  const isOps = Boolean(s.host_ops);
   stopped = s.phase === 'closed';
   const labels = {
     ready: '待执行',
     running: worker + ' 执行中',
     ready_for_review: '等待主持人验收',
-    blocked: '需要主持人处理',
+    blocked: '受阻 · 需宿主处理',
     failed: '执行未完成',
     changes_requested: '待原会话返工',
-    accepted: '验收通过',
+    accepted: isOps ? '运维验收通过' : '验收通过',
   };
   const label = s.applied
     ? '已应用到原项目'
@@ -546,30 +927,54 @@ function renderTask(data) {
         : labels[s.task_state] || s.task_state;
   $('topic').textContent = s.topic;
   document.title = s.topic + ' · Agent-Meet 任务';
-  document.querySelector('.local').textContent = '本地任务';
-  document.querySelector('.eyebrow').firstChild.textContent = 'TASK ROOM ';
+  const localBadge = document.querySelector('.local');
+  localBadge.textContent = isOps ? '宿主机运维' : '本地任务';
+  localBadge.classList.toggle('ops', isOps);
+  const eyebrowMode = $('eyebrow-mode');
+  if (eyebrowMode) eyebrowMode.textContent = isOps ? 'HOST OPS TASK' : 'TASK ROOM';
   $('participants').textContent = s.main + ' 主持 / ' + worker + ' 执行';
-  $('participant-count').textContent = '／ TASK WORKTREE';
+  $('participant-count').textContent = isOps ? '／ DIRECT HOST OPS' : '／ TASK WORKTREE';
   $('count').textContent = s.attempts + ' / ' + s.max_attempts + ' 次执行';
-  $('round-progress').textContent = '时间上限：' + new Date(s.expires_at).toLocaleString();
-  $('phase').textContent = label;
-  $('phase').classList.toggle('closed', stopped);
+  $('round-progress').textContent = '截止时间：' + new Date(s.expires_at).toLocaleString();
+  const phaseEl = $('phase');
+  phaseEl.textContent = label;
+  phaseEl.className =
+    'phase ' +
+    (stopped
+      ? s.task_state === 'accepted'
+        ? ''
+        : 'closed'
+      : s.task_state === 'running'
+        ? 'running'
+        : s.task_state === 'blocked' || s.task_state === 'changes_requested'
+          ? 'warn'
+          : s.task_state === 'failed'
+            ? 'danger'
+            : '');
+  const lastStarted = [...data.events].reverse().find((e) => e.kind === 'task_started');
+  const elapsed = !stopped && s.task_state === 'running' && lastStarted ? formatElapsed(lastStarted.created) : '';
   $('activity').textContent =
-    label + (s.task_state === 'accepted' && !s.applied ? ' · 改动仍在隔离工作副本' : '');
+    label +
+    (elapsed ? ` · 已运行 ${elapsed}` : '') +
+    (!isOps && s.task_state === 'accepted' && !s.applied ? ' · 改动仍在隔离工作副本，待 apply' : '');
   $('activity').classList.toggle('busy', !stopped && s.task_state === 'running');
+  renderTaskOverview(s, data.events, worker);
   $('notice').hidden = true;
   $('stop').textContent = '停止任务';
   $('stop').disabled = stopped;
   $('export').disabled = false;
   document.querySelector('#stop-dialog h2').textContent = '停止这次任务？';
   document.querySelector('#stop-dialog p').textContent =
-    '取消正在执行的调用或检查；保留工作副本、原生会话和已有记录。';
+    '取消正在执行的调用或检查；保留已有上下文、原生会话和记录。';
   document.querySelector('#stop-dialog button[value="cancel"]').textContent = '继续任务';
   document.querySelector('#stop-dialog button[value="stop"]').textContent = '停止任务';
-  document.querySelector('.compose-hint div').textContent =
-    '在发起任务的原会话中审查、要求返工和应用结果。';
-  document.querySelector('.sidebar-note').textContent =
-    worker + ' 的完成说明与主持人实际检查分别记录。验收通过后仍需应用到原项目。';
+  document.querySelector('.compose-hint div').textContent = isOps
+    ? '宿主机运维模式：在发起任务的原会话中完成探活校验与验收，无需 apply。'
+    : '绑定原生会话后，可从网页提交后续任务。';
+  renderTaskQueue(data.task_queue, s, worker);
+  document.querySelector('.sidebar-note').textContent = isOps
+    ? '宿主机运维任务直接在主仓运行并具备网络/SSH 权限，不执行 worktree apply。'
+    : worker + ' 的完成说明与主持人实际检查分别记录。验收通过后仍需应用到原项目。';
   document.querySelector('#assessment-panel h2').textContent = '验收标准';
   document.querySelector('.conclusion-panel h2').textContent = '任务结果';
   const signature = JSON.stringify([s, data.events]);
@@ -581,12 +986,23 @@ function renderTask(data) {
   $('briefing').replaceChildren(markdown(s.spec.instructions), markdown(s.spec.context));
   list($('briefing'), '约束', s.spec.constraints);
   $('assessment').replaceChildren();
-  list($('assessment'), '主持人按这些要求检查实际改动', s.spec.acceptance_criteria);
+  checklist($('assessment'), '验收检查项', s.spec.acceptance_criteria, s.task_state === 'accepted');
   const out = $('outcome');
-  out.replaceChildren(node('strong', label));
+  out.replaceChildren(
+    node(
+      'span',
+      label,
+      'outcome-status ' +
+        (s.task_state === 'failed'
+          ? 'disputed'
+          : s.task_state === 'blocked' || s.task_state === 'changes_requested'
+            ? 'unconfirmed'
+            : ''),
+    ),
+  );
   if (s.last_result) out.append(markdown(s.last_result.summary));
-  list(out, 'Git 记录的改动文件', s.changed_files);
-  out.append(node('p', '已记录 ' + s.checks.length + ' 次主持人检查'));
+  fileChips(out, 'Git 记录的改动文件', s.changed_files);
+  out.append(node('p', '已记录 ' + s.checks.length + ' 次主持人检查', 'muted'));
   if (s.snapshot) out.append(node('p', '快照：' + s.snapshot.slice(0, 12), 'muted'));
   lastEvents = signature;
   if (!initial && nearBottom) $('activity').scrollIntoView({ block: 'nearest' });
@@ -896,14 +1312,18 @@ function failure(error) {
 }
 async function poll() {
   try {
-    const data = await (await api('/api/state')).json();
-    render(data);
+    await refreshState();
     $('connection').textContent = '已同步';
     $('connection').classList.remove('offline');
   } catch (error) {
     failure(error);
   }
   setTimeout(poll, 1000);
+}
+async function refreshState() {
+  const path = taskPath('/api/state');
+  const data = await (await api(path)).json();
+  if (path === taskPath('/api/state')) render(data);
 }
 $('stop').addEventListener('click', () => {
   if (!stopped) $('stop-dialog').showModal();
@@ -915,8 +1335,19 @@ for (const [id, collapsed] of [
   $(id).addEventListener('click', () => {
     foldState.mode = collapsed ? 'collapsed' : 'expanded';
     foldState.events = {};
-    document.querySelectorAll('.message').forEach((article) => foldMessage(article, collapsed));
+    document.querySelectorAll('.message:not(.milestone)').forEach((article) => foldMessage(article, collapsed));
     saveFolds();
+  });
+}
+const jumpBtn = $('jump-latest');
+if (jumpBtn) {
+  const syncJump = () => {
+    const gap = document.documentElement.scrollHeight - (window.scrollY + window.innerHeight);
+    jumpBtn.hidden = gap < 260;
+  };
+  window.addEventListener('scroll', syncJump, { passive: true });
+  jumpBtn.addEventListener('click', () => {
+    $('activity').scrollIntoView({ behavior: 'smooth', block: 'end' });
   });
 }
 addEventListener('hashchange', () => {
@@ -932,15 +1363,15 @@ $('stop-dialog').addEventListener('close', async () => {
   if ($('stop-dialog').returnValue !== 'stop') return;
   $('stop').disabled = true;
   try {
-    await api('/api/stop', 'POST');
-    render(await (await api('/api/state')).json());
+    await api(taskPath('/api/stop'), 'POST');
+    await refreshState();
   } catch (error) {
     failure(error);
   }
 });
 $('export').addEventListener('click', async () => {
   try {
-    const blob = await (await api('/api/export')).blob();
+    const blob = await (await api(taskPath('/api/export'))).blob();
     const url = URL.createObjectURL(blob);
     const a = node('a');
     a.href = url;

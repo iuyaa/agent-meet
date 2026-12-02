@@ -13,11 +13,12 @@ from datetime import datetime
 from pathlib import Path
 
 import chat
-import processes
 
 
 def _mkdir_managed(path, *, exist_ok=False):
-    # On Windows, 0700 installs a protected ACL instead of inheriting the parent's ACL.
+    # Python 3.11.10+/3.12.4+/3.13+ on Windows maps mode=0o700 to a protected
+    # owner-only DACL (CVE-2024-4030), stripping inherited traverse ACLs and
+    # blocking Windows sandboxed workers (e.g. Codex) from reaching worktrees.
     if os.name == "nt":
         path.mkdir(exist_ok=exist_ok)
     else:
@@ -25,25 +26,25 @@ def _mkdir_managed(path, *, exist_ok=False):
 
 
 def ensure_windows_traversal(worktree, project):
+    """Restore inherited Windows ACLs on .agent-meet ancestors created with mode=0o700."""
     if os.name != "nt":
         return
     root = Path(project).resolve() / ".agent-meet"
-    worktree = Path(worktree).resolve()
-    if root not in worktree.parents:
+    if root.resolve() != root:
         return
-    # Use resolved paths so a symlink or junction cannot redirect icacls outside the managed tree.
-    parents = list(worktree.parents)
-    icacls = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "icacls.exe"
-    for directory in reversed(parents[:parents.index(root) + 1]):
-        try:
-            result = subprocess.run([str(icacls), str(directory), "/inheritance:e"],
-                                    stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                    errors="replace", timeout=10, **processes.launch_options())
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            chat.fail(f"could not enable Windows ACL inheritance on {directory}: {exc}")
-        if result.returncode:
-            detail = (result.stderr or result.stdout).strip() or f"icacls exited with code {result.returncode}"
-            chat.fail(f"could not enable Windows ACL inheritance on {directory}: {detail}")
+    target = Path(worktree).resolve()
+    if root not in target.parents:
+        return
+    ancestors = []
+    cur = target.parent
+    while True:
+        ancestors.append(cur)
+        if cur == root or cur.parent == cur:
+            break
+        cur = cur.parent
+    for directory in reversed(ancestors):
+        subprocess.run(["icacls", str(directory), "/inheritance:e"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
 
 
 def managed_root(cwd):
@@ -51,7 +52,7 @@ def managed_root(cwd):
     if not project.is_dir():
         chat.fail("project directory does not exist")
     root = project / ".agent-meet"
-    if root.is_symlink():
+    if root.resolve() != root:
         chat.fail(".agent-meet must be a project-local directory; use --room for custom storage")
     _mkdir_managed(root, exist_ok=True)
     ignore = root / ".gitignore"

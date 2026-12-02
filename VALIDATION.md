@@ -4,6 +4,11 @@
 
 运行环境：Linux、Python 3.12；工具仅使用 Python 标准库。
 
+## v0.19.0 网页派活与会话队列
+
+- 使用模拟 Codex、Claude Code 和 Antigravity CLI 验证会话复用、新任务隔离、原 worktree 返工、排队取消及失败重试。浏览器关闭后，已提交的任务仍能继续。
+- Chromium 验证网页提交、切换任务、刷新、Markdown、验收和移动端布局。真实客户端占用原生会话的信号仍待验证。
+
 ## v0.18.3 Windows 任务目录 ACL 继承
 
 - 在 GitHub 的 Windows runner 上使用 Python 3.12.10 验证新目录继承 ACL，旧任务的受保护父目录可恢复继承。验证范围覆盖任务目录、缓存目录以及不应修改的项目根目录和外部目录。

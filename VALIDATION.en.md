@@ -4,6 +4,11 @@
 
 Environment: Linux and Python 3.12. Runtime tools use only the Python standard library.
 
+## v0.19.0 Browser dispatch and session queues
+
+- Simulated Codex, Claude Code and Antigravity CLIs cover exact session reuse, isolated new tasks, rework in the original worktree, queue cancellation and explicit retries. Submitted work can continue after the browser closes.
+- Chromium checks cover submission, task switching, reload, Markdown, acceptance and narrow layouts. Native client session-lock signals still require verification.
+
 ## v0.18.3 Windows task directory ACL inheritance
 
 - Verified native ACL inheritance on a GitHub Windows runner with Python 3.12.10. New managed and cache directories inherited their ACLs. The repair restored inheritance on protected worktree ancestors and preserved the project root and out-of-scope directories.
