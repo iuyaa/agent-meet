@@ -3,14 +3,47 @@
 
 import argparse
 import json
+import os
 import re
 import secrets
+import subprocess
 import sys
 import unicodedata
 from datetime import datetime
 from pathlib import Path
 
 import chat
+import processes
+
+
+def _mkdir_managed(path, *, exist_ok=False):
+    # On Windows, 0700 installs a protected ACL instead of inheriting the parent's ACL.
+    if os.name == "nt":
+        path.mkdir(exist_ok=exist_ok)
+    else:
+        path.mkdir(mode=0o700, exist_ok=exist_ok)
+
+
+def ensure_windows_traversal(worktree, project):
+    if os.name != "nt":
+        return
+    root = Path(project).resolve() / ".agent-meet"
+    worktree = Path(worktree).resolve()
+    if root not in worktree.parents:
+        return
+    # Use resolved paths so a symlink or junction cannot redirect icacls outside the managed tree.
+    parents = list(worktree.parents)
+    icacls = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "icacls.exe"
+    for directory in reversed(parents[:parents.index(root) + 1]):
+        try:
+            result = subprocess.run([str(icacls), str(directory), "/inheritance:e"],
+                                    stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                    errors="replace", timeout=10, **processes.launch_options())
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            chat.fail(f"could not enable Windows ACL inheritance on {directory}: {exc}")
+        if result.returncode:
+            detail = (result.stderr or result.stdout).strip() or f"icacls exited with code {result.returncode}"
+            chat.fail(f"could not enable Windows ACL inheritance on {directory}: {detail}")
 
 
 def managed_root(cwd):
@@ -20,7 +53,7 @@ def managed_root(cwd):
     root = project / ".agent-meet"
     if root.is_symlink():
         chat.fail(".agent-meet must be a project-local directory; use --room for custom storage")
-    root.mkdir(mode=0o700, exist_ok=True)
+    _mkdir_managed(root, exist_ok=True)
     ignore = root / ".gitignore"
     if ignore.is_symlink():
         chat.fail(".agent-meet/.gitignore must be a regular file")
@@ -43,7 +76,7 @@ def prepare(cwd, topic):
     for _ in range(10):
         directory = root / (timestamp + "-" + slug + "-" + secrets.token_hex(3))
         try:
-            directory.mkdir(mode=0o700)
+            _mkdir_managed(directory)
             break
         except FileExistsError:
             continue

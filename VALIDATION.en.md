@@ -4,6 +4,11 @@
 
 Environment: Linux and Python 3.12. Runtime tools use only the Python standard library.
 
+## v0.18.3 Windows task directory ACL inheritance
+
+- Verified native ACL inheritance on a GitHub Windows runner with Python 3.12.10. New managed and cache directories inherited their ACLs. The repair restored inheritance on protected worktree ancestors and preserved the project root and out-of-scope directories.
+- Unit coverage checks Windows and POSIX directory creation, repair order and boundaries, symlink redirection, and retrying an ACL failure with the original worktree and Codex session.
+
 ## v0.18.2 Task snapshots with Git ignore rules
 
 - Reproduced the previous Git 2.52.0 error when repository-level rules ignored `.agent-meet/`. Verified task initialization and execution with either `.gitignore` or `.git/info/exclude`, excluding `.agent-meet` from the snapshot and preserving its data and the source index.

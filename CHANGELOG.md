@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.18.3 — Windows ACL inheritance for task worktrees
+
+- Inherit Windows ACLs when creating managed task and runtime directories.
+- Re-enable inheritance on the existing worktree ancestors inside `.agent-meet` before task execution, including when resuming an existing Codex session.
+
 ## 0.18.2 — Git ignore rules in task snapshots
 
 - Create task snapshots when the repository's `.gitignore` or `.git/info/exclude` ignores `.agent-meet/`.

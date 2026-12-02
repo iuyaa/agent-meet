@@ -61,9 +61,12 @@ it. Source files already staged remain staged when results are later applied.
 
 The worktree and its local branch are retained for inspection and recovery.
 Codex uses workspace-write and explicitly registers the task worktree as its
-writable root for new and resumed sessions. Antigravity uses its native terminal
-sandbox and a write deny rule for the source tree. If a task room is inside the source tree,
-its Antigravity worktree goes in the local Agent-Meet cache so the deny rule
+writable root for new and resumed sessions. On Windows, Agent-Meet inherits
+the project's ACLs for managed task directories and repairs inheritance along
+existing worktree parents inside `.agent-meet` before execution.
+Antigravity uses its native terminal sandbox and a write deny rule for the source
+tree. If a task room is inside the source tree, its Antigravity worktree goes in
+the local Agent-Meet cache so the deny rule
 covers the source without covering the worktree. Shell commands and file edits
 depend on the worker's native permissions. The task prompt directs each worker
 to modify only the assigned worktree and leave Git delivery to the host.

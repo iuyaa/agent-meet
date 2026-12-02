@@ -201,6 +201,7 @@ def init(args):
                 value = config(conn)
                 if value["init"] != intent:
                     chat.fail("task already initialized with different inputs")
+                storage.ensure_windows_traversal(value["worktree"], value["source"])
                 return {"room": str(room), "already_initialized": True, "worktree": value["worktree"], "status": state(conn)}
         worktree = Path(str(room) + ".worktree")
         if backend == "antigravity" and project in worktree.parents:
@@ -228,6 +229,8 @@ def init(args):
             conn.commit()
         finally:
             conn.close()
+        # Commit the room first so an ACL failure can be retried on this worktree.
+        storage.ensure_windows_traversal(worktree, project)
         with chat.database(room) as conn:
             return {"room": str(room), "already_initialized": False, "worktree": str(worktree), "status": state(conn)}
 
@@ -280,6 +283,7 @@ def run(args):
             if value["attempts"] >= value["max_attempts"]:
                 chat.fail("task attempt budget reached; explain why more work is needed and let the user decide whether to extend")
             taskgit.verify(value)
+            storage.ensure_windows_traversal(value["worktree"], value["source"])
             backend = value.get("backend", "claude")
             worker = worker_name(backend)
             native_id = value["native_session_id"]

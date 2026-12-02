@@ -7,6 +7,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import task
@@ -210,6 +211,34 @@ class TaskTests(unittest.TestCase):
                     self.assertEqual(stored.read_text(encoding='utf-8'), 'existing task data')
                 finally:
                     ignore.write_bytes(original)
+
+    def test_task_retries_acl_repair_on_the_same_worktree_and_resumed_session(self):
+        session = '12345678-1234-4321-8abc-123456781234'
+        self.cli.write_text(FAKE_IMPLEMENTER, encoding='utf-8')
+        self.control(backend='codex', session=session, require_resume=True)
+        init = task.parser().parse_args([
+            'init', '--room', str(self.room), '--cwd', str(self.project), '--main', 'antigravity',
+            '--task-file', str(self.spec_file), '--backend', 'codex', '--cli', str(self.cli),
+            '--session-id', session,
+        ])
+        repair_error = task.chat.ChatError('could not enable Windows ACL inheritance')
+        with mock.patch.object(task.storage, 'ensure_windows_traversal', side_effect=repair_error):
+            with self.assertRaisesRegex(task.chat.ChatError, 'Windows ACL inheritance'):
+                task.init(init)
+        worktree = self.call('status')['worktree']
+        with mock.patch.object(task.storage, 'ensure_windows_traversal') as repair:
+            self.assertTrue(task.init(init)['already_initialized'])
+            repair.assert_called_once_with(worktree, str(self.project.resolve()))
+        run = task.parser().parse_args(['run', '--room', str(self.room), '--request-id', 'retry'])
+        with mock.patch.object(task.storage, 'ensure_windows_traversal', side_effect=repair_error) as repair:
+            with self.assertRaisesRegex(task.chat.ChatError, 'Windows ACL inheritance'):
+                task.run(run)
+            repair.assert_called_once_with(worktree, str(self.project.resolve()))
+        self.assertEqual(self.call('status')['status']['attempts'], 0)
+        self.assertEqual(self.calls(), [])
+        self.run_worker('retry')
+        self.assertEqual(self.calls()[0]['requested'], session)
+        self.assertEqual(self.calls()[0]['cwd'], worktree)
 
     def test_snapshot_omits_agent_meet_entries_from_the_temporary_index(self):
         managed = self.project / '.agent-meet'

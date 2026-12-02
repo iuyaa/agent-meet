@@ -4,6 +4,11 @@
 
 运行环境：Linux、Python 3.12；工具仅使用 Python 标准库。
 
+## v0.18.3 Windows 任务目录 ACL 继承
+
+- 在 GitHub 的 Windows runner 上使用 Python 3.12.10 验证新目录继承 ACL，旧任务的受保护父目录可恢复继承。验证范围覆盖任务目录、缓存目录以及不应修改的项目根目录和外部目录。
+- 单测覆盖 Windows 和 POSIX 的目录创建参数、修复顺序、越界和符号链接跳转，以及修复失败后沿用原 worktree 与 Codex 会话重试。
+
 ## v0.18.2 任务快照兼容 Git 忽略规则
 
 - 在 Git 2.52.0 复现旧命令在仓库级规则忽略 `.agent-meet/` 时失败。验证仓库 `.gitignore` 和 `.git/info/exclude` 两种配置下均可初始化和运行任务，快照排除 `.agent-meet`，原数据和暂存状态得到保留。
