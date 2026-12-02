@@ -188,6 +188,45 @@ class TaskTests(unittest.TestCase):
         self.assertTrue(self.init()['already_initialized'])
         self.init('--attempts', '2', ok=False)
 
+    def test_ignoring_agent_meet_at_repository_level_allows_task_snapshots(self):
+        managed = self.project / '.agent-meet'
+        managed.mkdir()
+        (managed / '.gitignore').write_text('*\n', encoding='utf-8')
+        stored = managed / 'saved-data.txt'
+        stored.write_text('existing task data', encoding='utf-8')
+        for name in ('.gitignore', '.git/info/exclude'):
+            with self.subTest(ignore_file=name):
+                ignore = self.project / name
+                original = ignore.read_bytes()
+                try:
+                    ignore.write_bytes(original + b'\n.agent-meet/\n')
+                    self.room = managed / ('root-ignore' if name == '.gitignore' else 'info-exclude') / 'task.sqlite'
+                    before = self.git('ls-files', '--stage')
+                    self.init()
+                    self.assertFalse((self.worktree / '.agent-meet').exists())
+                    result = self.run_worker()
+                    self.assertEqual(set(result['evidence']['changed_files']), {'app.py', 'test_app.py'})
+                    self.assertEqual(self.git('ls-files', '--stage'), before)
+                    self.assertEqual(stored.read_text(encoding='utf-8'), 'existing task data')
+                finally:
+                    ignore.write_bytes(original)
+
+    def test_snapshot_omits_agent_meet_entries_from_the_temporary_index(self):
+        managed = self.project / '.agent-meet'
+        managed.mkdir()
+        stored = managed / 'saved-data.txt'
+        stored.write_text('existing task data', encoding='utf-8')
+        self.git('add', '--', '.agent-meet/saved-data.txt')
+        self.git('commit', '-qm', 'Tracked fixture')
+        (self.project / 'app.py').write_text('def answer():\n    return 1\n', encoding='utf-8')
+        self.git('add', '--', 'app.py')
+        before = self.git('ls-files', '--stage')
+        snapshot = task.taskgit.tree(self.project, self.root)
+        contents = self.git('ls-tree', '-r', '--name-only', snapshot).decode().splitlines()
+        self.assertEqual(set(contents), {'.gitignore', 'app.py'})
+        self.assertEqual(stored.read_text(encoding='utf-8'), 'existing task data')
+        self.assertEqual(self.git('ls-files', '--stage'), before)
+
     def test_worker_diff_review_rework_resumes_exact_session_and_deduplicates(self):
         self.init()
         original = (self.project / 'app.py').read_text()

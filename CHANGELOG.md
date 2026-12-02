@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.18.2 — Git ignore rules in task snapshots
+
+- Create task snapshots when the repository's `.gitignore` or `.git/info/exclude` ignores `.agent-meet/`.
+- Remove `.agent-meet` from the temporary index before writing the snapshot, preserving the source files and original index.
+
 ## 0.18.1 — Explicit Codex task worktree permissions
 
 - Register the task worktree explicitly as the working directory and writable root when starting or resuming a Codex implementation session.

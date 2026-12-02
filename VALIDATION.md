@@ -4,6 +4,11 @@
 
 运行环境：Linux、Python 3.12；工具仅使用 Python 标准库。
 
+## v0.18.2 任务快照兼容 Git 忽略规则
+
+- 在 Git 2.52.0 复现旧命令在仓库级规则忽略 `.agent-meet/` 时失败。验证仓库 `.gitignore` 和 `.git/info/exclude` 两种配置下均可初始化和运行任务，快照排除 `.agent-meet`，原数据和暂存状态得到保留。
+- 任务、会中派工和存储相关的 45 项测试通过。
+
 ## v0.18.1 Codex 工作副本授权
 
 - 回归测试验证恢复会话时，含空格和中文的 Windows worktree 路径正确传给 `--cd`、`--add-dir` 和 `writable_roots`。

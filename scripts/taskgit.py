@@ -45,7 +45,9 @@ def tree(cwd, directory):
     env = dict(os.environ, GIT_INDEX_FILE=filename)
     try:
         git(cwd, "read-tree", "HEAD", env=env)
-        git(cwd, "add", "-A", "--", ".", ":(exclude).agent-meet", env=env)
+        # Let Git apply its ignore rules without naming .agent-meet in git add.
+        git(cwd, "add", "-A", "--", ".", env=env)
+        git(cwd, "rm", "-rf", "--cached", "--ignore-unmatch", "--", ".agent-meet", env=env)
         return git(cwd, "write-tree", env=env).decode().strip()
     finally:
         Path(filename).unlink(missing_ok=True)

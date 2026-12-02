@@ -4,6 +4,11 @@
 
 Environment: Linux and Python 3.12. Runtime tools use only the Python standard library.
 
+## v0.18.2 Task snapshots with Git ignore rules
+
+- Reproduced the previous Git 2.52.0 error when repository-level rules ignored `.agent-meet/`. Verified task initialization and execution with either `.gitignore` or `.git/info/exclude`, excluding `.agent-meet` from the snapshot and preserving its data and the source index.
+- All 45 task, meeting and storage tests passed.
+
 ## v0.18.1 Codex worktree permissions
 
 - Regression coverage verifies that a Windows worktree path containing spaces and non-ASCII characters reaches `--cd`, `--add-dir` and `writable_roots` on resume.
