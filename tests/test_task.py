@@ -41,6 +41,56 @@ else:
 '''
 
 
+FAKE_IMPLEMENTER = r'''#!/usr/bin/env python3
+import json, pathlib, sys
+
+root = pathlib.Path(__file__).parent
+config = json.loads((root / 'control.json').read_text())
+args = sys.argv[1:]
+backend = config['backend']
+if backend == 'codex':
+    assert args[args.index('--sandbox') + 1] == 'workspace-write'
+    worktree = pathlib.Path(args[args.index('--cd') + 1])
+    assert worktree == pathlib.Path.cwd()
+    requested = args[-2] if 'resume' in args else None
+else:
+    assert '--sandbox' in args and args[args.index('--mode') + 1] == 'accept-edits'
+    worktree = pathlib.Path(args[args.index('--add-dir') + 1])
+    requested = args[args.index('--conversation') + 1] if '--conversation' in args else None
+    agent = args[args.index('--agent') + 1]
+    assert 'write_file' in (pathlib.Path.cwd() / '.agents' / 'agents' / (agent + '.md')).read_text()
+session = config['session']
+if backend == 'codex' and config.get('require_resume') and requested != session:
+    sys.exit(8)
+
+def emit(event):
+    print(json.dumps(event), flush=True)
+
+if backend == 'codex':
+    emit({'type': 'thread.started', 'thread_id': session})
+else:
+    emit({'event': 'init', 'conversation_id': session, 'init': {'agent': agent}})
+prompt = sys.stdin.read()
+if backend == 'antigravity':
+    if not prompt:
+        sys.exit(8)
+    prompt = json.loads(prompt)['message']['content']
+with (root / 'calls.jsonl').open('a', encoding='utf-8') as log:
+    log.write(json.dumps({'requested': requested, 'prompt': prompt, 'cwd': str(worktree)}) + '\n')
+if config.get('fail_after_start'):
+    sys.exit(9)
+(worktree / 'app.py').write_text('def answer():\n    return 42\n')
+result = {'status': 'ready_for_review', 'summary': 'Implemented in the worktree',
+          'tests': [], 'remaining_issues': []}
+if backend == 'codex':
+    pathlib.Path(args[args.index('--output-last-message') + 1]).write_text(json.dumps(result))
+    emit({'type': 'turn.completed'})
+else:
+    emit({'event': 'result', 'result': {'conversation_id': session, 'status': 'SUCCESS',
+                                       'response': json.dumps(result)}})
+'''
+
+
 @unittest.skipIf(os.name == 'nt', 'fixture uses executable Unix shebang; native Windows validation remains separate')
 class TaskTests(unittest.TestCase):
     def setUp(self):
@@ -79,7 +129,8 @@ class TaskTests(unittest.TestCase):
 
     def command(self, script, action, *args, ok=True):
         result = subprocess.run([sys.executable, str(SCRIPTS / script), action, '--room', str(self.room), *map(str, args)],
-                                capture_output=True, text=True, encoding='utf-8', timeout=20)
+                                capture_output=True, text=True, encoding='utf-8', timeout=20,
+                                env={**os.environ, 'XDG_CACHE_HOME': str(self.root / 'cache')})
         output = result.stdout if result.returncode == 0 else result.stderr
         if result.returncode:
             self.assertNotIn('Traceback', output)
@@ -154,6 +205,60 @@ class TaskTests(unittest.TestCase):
         self.assertIn('Edit', calls[0]['args'][calls[0]['args'].index('--allowedTools') + 1])
         self.assertNotIn('--dangerously-skip-permissions', calls[0]['args'])
         self.assertEqual(second['status']['task_state'], 'ready_for_review')
+
+    def test_codex_and_antigravity_resume_explicit_session_for_implementation(self):
+        self.cli.write_text(FAKE_IMPLEMENTER, encoding='utf-8')
+        session = '12345678-1234-4321-8abc-123456781234'
+        for host, backend in (('antigravity', 'codex'), ('codex', 'antigravity')):
+            with self.subTest(host=host, backend=backend):
+                self.room = self.project / '.agent-meet' / backend / 'task.sqlite'
+                (self.root / 'calls.jsonl').unlink(missing_ok=True)
+                self.control(backend=backend, session=session, require_resume=True)
+                initialized = self.init('--main', host, '--backend', backend, '--session-id', session)
+                self.assertEqual(initialized['status']['backend'], backend)
+                first = self.run_worker()
+                self.assertEqual(first['evidence']['changed_files'], ['app.py'])
+                self.call('review', '--as', host, '--request-id', 'revise', '--snapshot',
+                          first['evidence']['snapshot'], '--decision', 'revise', '--text-file', self.feedback)
+                self.run_worker('rework')
+                calls = self.calls()
+                self.assertEqual([entry['requested'] for entry in calls], [session, session])
+                self.assertEqual([entry['cwd'] for entry in calls], [str(self.worktree)] * 2)
+                self.assertIn(self.spec['instructions'], calls[0]['prompt'])
+                self.assertIn(self.feedback.read_text(encoding='utf-8'), calls[1]['prompt'])
+                self.assertEqual(self.call('status')['native_session_id'], session)
+                self.assertNotIn(session, json.dumps(view.snapshot(str(self.room))))
+                self.assertIn('return 0', (self.project / 'app.py').read_text())
+
+    def test_fresh_implementation_preserves_session_after_incomplete_first_call(self):
+        self.cli.write_text(FAKE_IMPLEMENTER, encoding='utf-8')
+        session = '87654321-4321-4321-8abc-123456781234'
+        for backend in ('codex', 'antigravity'):
+            with self.subTest(backend=backend):
+                self.room = self.project / '.agent-meet' / backend / 'task.sqlite'
+                (self.root / 'calls.jsonl').unlink(missing_ok=True)
+                self.control(backend=backend, session=session, fail_after_start=True)
+                self.init('--backend', backend)
+                self.run_worker(ok=False)
+                self.assertEqual(self.call('status')['native_session_id'], session)
+                self.control(backend=backend, session=session, require_resume=True)
+                result = self.run_worker('retry')
+                self.assertEqual(result['evidence']['changed_files'], ['app.py'])
+                calls = self.calls()
+                self.assertEqual([entry['requested'] for entry in calls], [None, session])
+                self.assertIn(self.spec['instructions'], calls[1]['prompt'])
+
+    def test_antigravity_checks_requested_session_before_sending_task(self):
+        self.cli.write_text(FAKE_IMPLEMENTER, encoding='utf-8')
+        expected = '12345678-1234-4321-8abc-123456781234'
+        fallback = '87654321-4321-4321-8abc-123456781234'
+        self.control(backend='antigravity', session=fallback)
+        self.init('--backend', 'antigravity', '--session-id', expected)
+        result = self.run_worker(ok=False)
+        self.assertIn('exact requested session', result['error'])
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.call('status')['native_session_id'], expected)
+        self.assertEqual(self.call('inspect')['evidence']['changed_files'], [])
 
     def test_real_checks_accept_and_apply_preserve_user_index_and_unrelated_edits(self):
         (self.project / 'notes.txt').write_text('before')

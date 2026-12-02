@@ -4,6 +4,12 @@
 
 Environment: Linux and Python 3.12. Runtime tools use only the Python standard library.
 
+## v0.18.0 Codex and Antigravity implementation
+
+- Ran Codex CLI `0.159.2` and Antigravity CLI `1.5.18` with local model fixtures. Both resumed sessions created outside Agent-Meet, retained prior context and edited the task worktree.
+- Verified Antigravity could run commands in its worktree and blocked both direct and command-based writes to the source repository. It stopped before sending the task when the requested session was unavailable.
+- 188 automated tests passed and one Windows-specific test was skipped. Chromium task viewer checks passed.
+
 ## v0.17.2 progress-aware waiting
 
 - Verified with official Antigravity CLI `1.5.18` and a local model fixture that one streaming call can pass the idle threshold and complete. A simulated CLI version change resumed the original conversation for a follow-up and a read-only assignment.

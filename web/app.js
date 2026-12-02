@@ -240,7 +240,7 @@ function message(event, data) {
   const content = node('div');
   const meta = node('div', undefined, 'message-meta');
   const isTask = data.status.mode === 'task';
-  const name = isTask && reviewer ? 'Claude' : role ? role.title : engineName(event.sender);
+  const name = isTask && reviewer ? engineName(data.status.backend || 'claude') : role ? role.title : engineName(event.sender);
   meta.append(
     node('span', name, 'sender'),
     node(
@@ -278,7 +278,7 @@ function message(event, data) {
   const body = node('div', undefined, 'message-body');
   body.id = 'body-' + event.id;
   if (event.kind.startsWith('task_')) {
-    body.append(taskEvent(event));
+    body.append(taskEvent(event, engineName(data.status.backend || 'claude')));
   } else if (event.kind.startsWith('meeting_')) {
     body.append(meetingEvent(event, data.roles));
   } else if (event.kind === 'finalization') {
@@ -460,13 +460,13 @@ function renderMeetingWork(data) {
   lastWork = signature;
 }
 
-function taskEvent(event) {
+function taskEvent(event, worker) {
   const b = event.body;
   const el = node('div', undefined, 'structured');
   const labels = {
     created: '任务要求',
     started: '开始执行',
-    result: 'Claude 提交结果',
+    result: worker + ' 提交结果',
     check: '主持人检查',
     review: '主持人验收',
     applied: '已应用到原项目',
@@ -480,7 +480,7 @@ function taskEvent(event) {
     list(el, '验收标准', b.spec.acceptance_criteria);
   } else if (event.kind === 'task_result') {
     el.append(markdown(b.worker_report.summary));
-    list(el, 'Claude 报告的检查（尚非主持人验证）', b.worker_report.tests);
+    list(el, worker + ' 报告的检查（尚非主持人验证）', b.worker_report.tests);
     list(el, '剩余问题', b.worker_report.remaining_issues);
     list(el, 'Git 记录的改动文件', b.git.changed_files);
     el.append(markdown('```text\n' + b.git.stat + '\n```'));
@@ -502,7 +502,7 @@ function taskEvent(event) {
     el.append(
       node(
         'strong',
-        b.decision === 'accept' ? '验收通过 · 等待应用' : '要求返工 · 恢复原 Claude 会话',
+        b.decision === 'accept' ? '验收通过 · 等待应用' : '要求返工 · 恢复原 ' + worker + ' 会话',
       ),
       markdown(b.comment),
     );
@@ -526,10 +526,11 @@ function taskEvent(event) {
 
 function renderTask(data) {
   const s = data.status;
+  const worker = engineName(s.backend || 'claude');
   stopped = s.phase === 'closed';
   const labels = {
     ready: '待执行',
-    running: 'Claude 执行中',
+    running: worker + ' 执行中',
     ready_for_review: '等待主持人验收',
     blocked: '需要主持人处理',
     failed: '执行未完成',
@@ -547,7 +548,7 @@ function renderTask(data) {
   document.title = s.topic + ' · Agent-Meet 任务';
   document.querySelector('.local').textContent = '本地任务';
   document.querySelector('.eyebrow').firstChild.textContent = 'TASK ROOM ';
-  $('participants').textContent = s.main + ' 主持 / Claude 执行';
+  $('participants').textContent = s.main + ' 主持 / ' + worker + ' 执行';
   $('participant-count').textContent = '／ TASK WORKTREE';
   $('count').textContent = s.attempts + ' / ' + s.max_attempts + ' 次执行';
   $('round-progress').textContent = '时间上限：' + new Date(s.expires_at).toLocaleString();
@@ -568,7 +569,7 @@ function renderTask(data) {
   document.querySelector('.compose-hint div').textContent =
     '在发起任务的原会话中审查、要求返工和应用结果。';
   document.querySelector('.sidebar-note').textContent =
-    'Claude 的完成说明与主持人实际检查分别记录。验收通过后仍需应用到原项目。';
+    worker + ' 的完成说明与主持人实际检查分别记录。验收通过后仍需应用到原项目。';
   document.querySelector('#assessment-panel h2').textContent = '验收标准';
   document.querySelector('.conclusion-panel h2').textContent = '任务结果';
   const signature = JSON.stringify([s, data.events]);

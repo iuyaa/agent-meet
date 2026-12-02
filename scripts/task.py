@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""One Claude implementer, an isolated Git worktree, and original-host acceptance."""
+"""One implementation worker, an isolated Git worktree, and original-host acceptance."""
 
 import argparse
+import contextlib
 import hashlib
 import json
 import math
@@ -20,6 +21,7 @@ if __name__ == "__main__":
 import chat
 import peer
 import processes
+import runtime
 import storage
 import taskgit
 
@@ -28,6 +30,7 @@ CREATE TABLE task (singleton INTEGER PRIMARY KEY CHECK(singleton=1), settings TE
 CREATE TABLE task_calls (request_id TEXT PRIMARY KEY, kind TEXT NOT NULL, payload TEXT NOT NULL,
                          state TEXT NOT NULL, result TEXT);
 """
+BACKENDS = ("claude", "codex", "antigravity")
 RESPONSE_SCHEMA = {
     "type": "object", "additionalProperties": False,
     "properties": {"status": {"type": "string", "enum": ["ready_for_review", "blocked"]},
@@ -37,6 +40,8 @@ RESPONSE_SCHEMA = {
     "required": ["status", "summary", "tests", "remaining_issues"]}
 RULES = """You are the implementation worker for the original host's task.
 Work only in the assigned Git worktree. Read and obey its AGENTS.md instructions.
+Use earlier native conversation turns for context. Use the worktree path in this task
+as the root for every file operation and command, even if earlier turns used another path.
 You may inspect/edit files and run necessary builds and tests for this task.
 Do not edit the source project, task database, runner files or other worktrees.
 Do not commit, switch branches, merge, push, start other agents, or leave background
@@ -64,13 +69,27 @@ def save(conn, value):
     conn.execute("UPDATE task SET settings=?", (json.dumps(value, ensure_ascii=False),))
 
 
+def worker_name(backend):
+    return backend + "-worker"
+
+
+def native_session_id(value):
+    if value is None:
+        return None
+    try:
+        return str(uuid.UUID(value))
+    except (ValueError, TypeError, AttributeError):
+        chat.fail("--session-id must be the CLI's native session UUID")
+
+
 def state(conn, room=None):
     value = config(conn)
     room = room or dict(conn.execute("SELECT * FROM room").fetchone())
     reason = room["stop_reason"] or ("accepted" if value["state"] == "accepted" else
                                     "expired" if time.time() >= room["expires"] else None)
+    backend = value.get("backend", "claude")
     return {"mode": "task", "topic": room["topic"], "main": value["main"],
-            "participants": [value["main"], "claude-worker"],
+            "backend": backend, "participants": [value["main"], worker_name(backend)],
             "phase": "closed" if reason else "working", "close_reason": reason,
             "task_state": value["state"], "attempts": value["attempts"], "max_attempts": value["max_attempts"],
             "expires_at": chat.utc(room["expires"]), "applied": value.get("applied", False),
@@ -150,19 +169,29 @@ def validate_spec(spec):
 def init(args):
     spec = read_json(args.task_file)
     validate_spec(spec)
-    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,48}", args.main) or args.main == "claude-worker":
+    backend = getattr(args, "backend", "claude")
+    if backend not in BACKENDS:
+        chat.fail("implementation requires Claude Code, Codex CLI or Antigravity CLI")
+    worker = worker_name(backend)
+    resume_id = native_session_id(getattr(args, "session_id", None))
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,48}", args.main) or args.main == worker:
         chat.fail("choose a distinct host identity using letters, digits, '_' or '-'")
     if not math.isfinite(args.minutes) or not 0 < args.minutes <= 1440 or not 1 <= args.attempts <= 100:
         chat.fail("minutes must be 0–1440 (exclusive zero); attempts must be 1–100")
     project = taskgit.root(args.cwd)
-    peer.cli_prefix(args.cli, "claude")
+    cli = args.cli or peer.adapters.default_cli(backend)
+    peer.cli_prefix(cli, backend)
     room = Path(storage.resolve_room(project, args.room, spec["title"]))
     if project in room.parents and project / ".agent-meet" not in room.parents:
         chat.fail("store task data under PROJECT/.agent-meet or outside the source repository")
     area = directory(room)
     area.mkdir(parents=True, exist_ok=True)
     intent = {"spec": spec, "source": str(project), "main": args.main,
-              "cli": args.cli, "model": args.model, "minutes": args.minutes, "attempts": args.attempts}
+              "cli": cli, "model": args.model, "minutes": args.minutes, "attempts": args.attempts}
+    if backend != "claude":
+        intent["backend"] = backend
+    if resume_id:
+        intent["session_id"] = resume_id
     if getattr(args, "meeting_room", None):
         intent["meeting_room"] = str(Path(args.meeting_room).resolve())
         intent["meeting_task_id"] = args.meeting_task_id
@@ -174,10 +203,16 @@ def init(args):
                     chat.fail("task already initialized with different inputs")
                 return {"room": str(room), "already_initialized": True, "worktree": value["worktree"], "status": state(conn)}
         worktree = Path(str(room) + ".worktree")
+        if backend == "antigravity" and project in worktree.parents:
+            # AGY's native deny rule for the source tree also covers descendants.
+            worktree = runtime.control(room) / "worktree"
+            if project in worktree.resolve().parents:
+                chat.fail("store this Antigravity task outside the source repository")
         value = taskgit.prepare(project, worktree, area)
-        value.update(init=intent, spec=spec, main=args.main, cli=args.cli, model=args.model,
+        value.update(init=intent, spec=spec, main=args.main, cli=cli, model=args.model, backend=backend,
                      state="ready", attempts=0, max_attempts=args.attempts,
-                     native_session_id=str(uuid.uuid4()), session_started=False, applied=False)
+                     native_session_id=resume_id or (str(uuid.uuid4()) if backend == "claude" else None),
+                     session_started=False, applied=False)
         now = time.time()
         with room.open("xb"):
             pass
@@ -185,10 +220,10 @@ def init(args):
         try:
             conn.executescript(chat.SCHEMA + SCHEMA)
             conn.execute("INSERT INTO room VALUES(1,3,?,?,?,?,?,?,NULL)",
-                         (spec["title"], json.dumps([args.main, "claude-worker"]), now,
+                         (spec["title"], json.dumps([args.main, worker]), now,
                           now + args.minutes * 60, now + args.minutes * 60, args.attempts))
             conn.execute("INSERT INTO task VALUES(1,?)", (payload(value),))
-            conn.executemany("INSERT INTO members VALUES(?,?)", [(args.main, now), ("claude-worker", now)])
+            conn.executemany("INSERT INTO members VALUES(?,?)", [(args.main, now), (worker, now)])
             record(conn, args.main, "created", "task-init", {"spec": spec, "note": "原项目当前文件已复制为隔离工作副本的基线。"})
             conn.commit()
         finally:
@@ -214,12 +249,26 @@ def validate_result(result):
     chat.nonempty(payload(result), "task response")
 
 
+def run_directory(area, request_id):
+    return area / ("run-" + hashlib.sha256(request_id.encode()).hexdigest()[:20])
+
+
+def recover_session(conn, area, backend):
+    row = conn.execute("SELECT request_id FROM task_calls WHERE kind='run' ORDER BY rowid DESC LIMIT 1").fetchone()
+    reader = getattr(peer.adapters.get(backend), "started_session", None)
+    if row and reader:
+        output = run_directory(area, row[0]) / "turn-001.result.json"
+        if session := reader(output, area, {"task_mode": True}):
+            return session
+    chat.fail("could not recover the original task session from its logs")
+
+
 def run(args):
     area = directory(args.room)
     if not 1 <= args.turn_timeout <= 3600:
         chat.fail("turn-timeout must be 1–3600 seconds")
     intent = {"timeout": args.turn_timeout}
-    with peer.participant_lock(area):
+    with peer.participant_lock(area), contextlib.ExitStack() as locks:
         with chat.database(args.room, write=True) as conn:
             value = config(conn)
             prior = existing(conn, args.request_id, "run", intent)
@@ -231,21 +280,32 @@ def run(args):
             if value["attempts"] >= value["max_attempts"]:
                 chat.fail("task attempt budget reached; explain why more work is needed and let the user decide whether to extend")
             taskgit.verify(value)
+            backend = value.get("backend", "claude")
+            worker = worker_name(backend)
+            native_id = value["native_session_id"]
+            if not native_id and value["session_started"]:
+                native_id = recover_session(conn, area, backend)
+            if native_id:
+                key = hashlib.sha256((backend + ":" + native_id).encode()).hexdigest()
+                locks.enter_context(peer.participant_lock(runtime.control(Path.home()) / "task-sessions" / key))
             begin(conn, args.request_id, "run", intent)
-            initial = not value["session_started"]
-            value.update(state="running", attempts=value["attempts"] + 1, session_started=True)
+            new_claude = backend == "claude" and not value["session_started"] and not value["init"].get("session_id")
+            value.update(state="running", attempts=value["attempts"] + 1, session_started=True,
+                         native_session_id=native_id)
             save(conn, value)
             record(conn, value["main"], "started", args.request_id + ":start", {"attempt": value["attempts"], "feedback": value.get("feedback")})
-        call_dir = area / ("run-" + hashlib.sha256(args.request_id.encode()).hexdigest()[:20])
+        call_dir = run_directory(area, args.request_id)
         call_dir.mkdir(exist_ok=True)
-        model_args = argparse.Namespace(room=args.room, agent="claude-worker", cwd=value["worktree"],
-                                        cli=value["cli"], backend="claude", model=value["model"],
+        model_args = argparse.Namespace(room=args.room, agent=worker, cwd=value["worktree"],
+                                        cli=value["cli"], backend=backend, model=value["model"],
                                         meeting_room=value["init"].get("meeting_room"),
-                                        turn_timeout=args.turn_timeout, task_mode=True, task_initial_session=initial)
-        info = {"native_session_id": value["native_session_id"], "agent": "claude-worker"}
-        context = {"worktree": value["worktree"], "task": value["spec"] if initial else None,
+                                        turn_timeout=args.turn_timeout, task_mode=True, task_initial_session=new_claude,
+                                        task_source=value["source"])
+        info = {"native_session_id": native_id, "agent": worker, "task_mode": True}
+        needs_brief = not value.get("last_result")
+        context = {"worktree": value["worktree"], "task": value["spec"] if needs_brief else None,
                    "starting_snapshot_commit": value["base_commit"], "original_source_head": value["source_head"],
-                   "instruction": "Implement the task" if initial else "Continue the original task; address the host feedback and actual check results below.",
+                   "instruction": "Implement the task" if needs_brief else "Continue the original task; address the host feedback and actual check results below.",
                    "host_feedback": value.get("feedback")}
         try:
             if getattr(args, "on_started", None):
@@ -257,9 +317,10 @@ def run(args):
             with chat.database(args.room, write=True) as conn:
                 active(conn)
                 value = config(conn)
-                value.update(state=result["status"], last_result=result, **{k: evidence[k] for k in ("snapshot", "changed_files", "stat")})
+                value.update(state=result["status"], last_result=result, native_session_id=info["native_session_id"],
+                             **{k: evidence[k] for k in ("snapshot", "changed_files", "stat")})
                 save(conn, value)
-                record(conn, "claude-worker", "result", args.request_id + ":result", {"worker_report": result, "git": {k: evidence[k] for k in ("snapshot", "changed_files", "stat")}})
+                record(conn, worker, "result", args.request_id + ":result", {"worker_report": result, "git": {k: evidence[k] for k in ("snapshot", "changed_files", "stat")}})
                 receipt = {"worker_report": result, "evidence": evidence, "log_directory": str(call_dir)}
                 done(conn, args.request_id, receipt)
                 return {**receipt, "duplicate": False, "status": state(conn)}
@@ -267,9 +328,11 @@ def run(args):
             with chat.database(args.room, write=True) as conn:
                 value = config(conn)
                 value["state"] = "failed"
+                if info.get("native_session_id"):
+                    value["native_session_id"] = info["native_session_id"]
                 save(conn, value)
                 conn.execute("UPDATE task_calls SET state='failed' WHERE request_id=?", (args.request_id,))
-                record(conn, "claude-worker", "failed", args.request_id + ":failure",
+                record(conn, worker, "failed", args.request_id + ":failure",
                        {"summary": "执行未完成；保留工作副本和原会话。", "reason": str(exc), "logs": str(call_dir)})
             chat.fail(str(exc) + "; task files and original native session preserved; logs: " + str(call_dir))
 
@@ -460,8 +523,10 @@ def parser():
             p.add_argument("--cwd", required=True)
             p.add_argument("--main", required=True)
             p.add_argument("--task-file", required=True)
-            p.add_argument("--cli", default="claude")
+            p.add_argument("--backend", choices=BACKENDS, default="claude")
+            p.add_argument("--cli")
             p.add_argument("--model")
+            p.add_argument("--session-id", help="resume this existing native session, including sessions started outside Agent-Meet")
             p.add_argument("--minutes", type=float, default=60)
             p.add_argument("--attempts", type=int, default=5)
         elif name == "run":
@@ -487,7 +552,9 @@ def main(argv=None):
     try:
         if args.command == "status":
             with chat.database(args.room) as conn:
-                result = {"status": state(conn), "worktree": config(conn)["worktree"]}
+                value = config(conn)
+                result = {"status": state(conn), "worktree": value["worktree"],
+                          "native_session_id": value["native_session_id"]}
         else:
             result = globals()[args.command](args)
         print(json.dumps({"ok": True, **result}, ensure_ascii=False, indent=2))

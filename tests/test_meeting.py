@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 from test_group import FAKE_ROLE, SCRIPTS
-from test_task import FAKE
+from test_task import FAKE, FAKE_IMPLEMENTER
 import view
 
 
@@ -40,7 +40,8 @@ class MeetingTests(unittest.TestCase):
 
     def command(self, script, action, *args, ok=True):
         result = subprocess.run([sys.executable, str(SCRIPTS / script), action, "--room", str(self.room), *map(str, args)],
-                                capture_output=True, encoding="utf-8", timeout=20)
+                                capture_output=True, encoding="utf-8", timeout=20,
+                                env={**os.environ, "XDG_CACHE_HOME": str(self.root / "cache")})
         self.assertNotIn("Traceback", result.stderr)
         value = json.loads(result.stdout or result.stderr)
         self.assertEqual(result.returncode, 0 if ok else 1, value)
@@ -151,7 +152,7 @@ class MeetingTests(unittest.TestCase):
         self.command("chat.py", "export", "--output", exported)
         self.assertIn("核对接口 · checker · 已验收", exported.read_text(encoding="utf-8"))
 
-    def implementation(self):
+    def implementation(self, backend="claude", session=None):
         project = self.root / "project"
         project.mkdir()
         (project / "app.py").write_text("def answer():\n    return 0\n", encoding="utf-8")
@@ -159,11 +160,12 @@ class MeetingTests(unittest.TestCase):
         subprocess.run(git + ["init", "-q"], check=True)
         subprocess.run(git + ["add", "app.py"], check=True)
         subprocess.run(git + ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base"], check=True)
-        self.cli.write_text(FAKE, encoding="utf-8")
-        self.write("control.json", {})
-        self.group(self.role("developer", model="test-model"), cwd=project)
+        self.cli.write_text(FAKE if backend == "claude" else FAKE_IMPLEMENTER, encoding="utf-8")
+        self.write("control.json", {"backend": backend, "session": session, "require_resume": bool(session)})
+        self.group(self.role("developer", backend=backend, model="test-model"), cwd=project)
+        selection = ["--session-id", session] if session else []
         self.host("assign", "--task-id", "patch", "--to", "developer", "--type", "implementation",
-                  "--file", self.spec, "--request-id", "assign")
+                  "--file", self.spec, "--request-id", "assign", *selection)
         return project
 
     def work(self, operation, *args, **kwargs):
@@ -191,6 +193,24 @@ class MeetingTests(unittest.TestCase):
         self.assertIn("--resume", calls[1]["args"])
         data = view.snapshot(self.room)
         self.assertTrue(data["status"]["work_items"][0]["applied"])
+        self.assertEqual({e["sender"] for e in data["events"] if e["kind"] == "meeting_result"}, {"developer"})
+
+    def test_assign_implementation_to_a_specific_native_session(self):
+        session = "cb7de5f2-de88-476f-8f08-b4f908c47bd1"
+        project = self.implementation("antigravity", session)
+        repeated = self.host("assign", "--task-id", "patch", "--to", "developer", "--type", "implementation",
+                             "--file", self.spec, "--request-id", "assign", "--session-id", session)
+        self.assertTrue(repeated["duplicate"])
+        self.host("assign", "--task-id", "patch", "--to", "developer", "--type", "implementation",
+                  "--file", self.spec, "--request-id", "assign",
+                  "--session-id", "cb7de5f2-de88-476f-8f08-b4f908c47bd2", ok=False)
+        result = self.host("run", "--task-id", "patch", "--request-id", "start")
+        self.assertEqual(result["status"]["backend"], "antigravity")
+        calls = [json.loads(line) for line in (self.root / "calls.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(calls[0]["requested"], session)
+        self.assertNotIn(project, Path(calls[0]["cwd"]).parents)
+        data = view.snapshot(self.room)
+        self.assertNotIn(session, json.dumps(data))
         self.assertEqual({e["sender"] for e in data["events"] if e["kind"] == "meeting_result"}, {"developer"})
 
     def test_stopping_meeting_interrupts_running_implementation(self):

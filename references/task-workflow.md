@@ -1,9 +1,8 @@
 # Implementation and review tasks
 
-Use this workflow when the user asks you to have Claude implement, fix, test or
-review code. YOU remain the host in this conversation. First release supports
-one Claude Code worker; discussion adapters for Codex/pi/OpenCode remain available
-for discussion, not editable task workers. Any capable agent can host this workflow.
+Use this workflow when the user asks a worker to implement, fix, test or review
+code. Stay in this conversation as the host. Any capable agent can host one
+Claude Code, Codex CLI or Antigravity CLI implementation worker.
 Do not launch a replacement host or a discussion runner for an implementation task.
 
 ## Scope and preparation
@@ -35,13 +34,23 @@ be outside the repository or under PROJECT/.agent-meet/.
 
 ```bash
 python3 /path/to/agent-meet/scripts/task.py init --room ROOM --cwd PROJECT \
-  --main HOST --task-file TASK_JSON --minutes 60 --attempts 5
+  --main antigravity --backend codex --session-id CODEX_UUID \
+  --task-file TASK_JSON --minutes 60 --attempts 5
 python3 /path/to/agent-meet/scripts/view.py start --room ROOM --open
 ```
 
-Pass your actual host identity with `--main`. Optional `--cli` is a Claude
-executable path, not a shell command. Use `--model` only if requested. Keep the
-user's model gateway and authentication configuration.
+Pass your actual host identity with `--main` and choose the worker with
+`--backend claude|codex|antigravity`. Claude is the default. Optional `--cli`
+takes an executable path. Use `--model` only if requested. Keep the user's
+model gateway and authentication configuration.
+
+Omit `--session-id` to start a new worker session. Pass a native session UUID
+to resume an existing conversation, including one created outside Agent-Meet.
+For the reverse direction, use `--main codex --backend antigravity` and pass
+the Antigravity UUID if the user selects an existing session. The configured
+worker CLI must be able to access the session under its local profile. Let its
+current turn finish before sending the task. An unavailable or different
+session fails the call. `task.py status` reports the original worker session ID.
 
 Initialization does not call a model. It snapshots current tracked and untracked,
 nonignored working files, including staged and unstaged edits, into an isolated
@@ -51,11 +60,12 @@ if it affects builds; the worker may install dependencies when the task requires
 it. Source files already staged remain staged when results are later applied.
 
 The worktree and its local branch are retained for inspection and recovery.
-Worktree separation is not an OS security sandbox: the Claude CLI runs with the
-user's local account and can use Bash. Its task prompt restricts modifications to
-the assigned worktree, disables MCP and forbids commits, pushes, other agents and
-leftover background services. Follow the user's existing execution permissions;
-do not imply those prompt restrictions prevent all filesystem access.
+Codex uses workspace-write. Antigravity uses its native terminal sandbox and
+a write deny rule for the source tree. If a task room is inside the source tree,
+its Antigravity worktree goes in the local Agent-Meet cache so the deny rule
+covers the source without covering the worktree. Shell commands and file edits
+depend on the worker's native permissions. The task prompt directs each worker
+to modify only the assigned worktree and leave Git delivery to the host.
 
 ## Execute one attempt, then inspect
 
@@ -117,7 +127,7 @@ python3 /path/to/agent-meet/scripts/task.py review --room ROOM --as HOST \
 python3 /path/to/agent-meet/scripts/task.py run --room ROOM --request-id rework-1
 ```
 
-The next attempt resumes the exact original Claude session and worktree, with
+The next attempt resumes the exact original worker session and worktree, with
 the host feedback and selected check receipts. Do not initialize a new task to
 rework this one. A stale snapshot or check is rejected. Independent checks and
 worker-reported tests are deliberately separate.

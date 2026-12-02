@@ -229,7 +229,7 @@ Model calls use existing CLI model settings and accounts. The tools do not provi
 Tell the original host whom to invite, who should take the task, and what to deliver. For example, “Bring in the business owner to assess acceptance criteria. Ask the architect already here to review the implementation and return findings with source references.” The host can also make those choices within the scope you authorize.
 
 - New roles join the current round with the briefing and cited evidence. Existing participants keep their sessions. A managed two-agent consultation switches to the group workflow in place and retains its room, viewer URL, and event IDs.
-- Read-only work and code review reuse a participant's discussion session. A Claude role can edit code and run tests in a separate Git worktree with its own execution session, which is reused for rework.
+- Read-only work and code review reuse a participant's discussion session. Claude Code, Codex CLI and Antigravity CLI can edit files and run tests in a separate worktree using a new session or a specified native session.
 - The room shows assignments, results, checks, and reviews. The host can accept, request changes, or cancel, and can cite verified results in the conclusion. The host explicitly applies any accepted code changes.
 - Tasks have their own budgets. The user decides whether to extend discussion time or rounds. Once the host has drafted a conclusion, resume the meeting before inviting or assigning work.
 
@@ -242,20 +242,25 @@ Ask the host to invite Hermes and Qoder and have them check public documentation
 ## Implementation, test and code-review tasks
 
 ```text
-Use agent-meet to have Claude fix the issue we reproduced and add regression coverage.
-You review the actual diff and tests, send corrections back to the same Claude
-session, and apply the accepted changes to the project.
+Use agent-meet to design the fix and have Codex implement it using the native session UUID I provide.
+You check the actual diff and tests. If corrections are needed, send them to the same Codex session.
 ```
 
 You may instead request a read-only review with no edits. The original host derives
 the task, context, constraints and acceptance criteria from its current conversation.
-One Claude worker uses an isolated Git worktree initialized with the source's
+A worker uses an isolated Git worktree initialized with the source's
 staged, unstaged and nonignored untracked files. Source HEAD and index stay intact.
+
+An Antigravity host can delegate to Codex, and a Codex host can delegate to
+Antigravity. Pass `task.py init --backend codex --session-id CODEX_UUID` or
+`--backend antigravity --session-id AGY_UUID` to resume a native session
+the configured worker can access, including one created outside Agent-Meet.
+In a meeting, pass the ID to `meeting.py assign --session-id`.
 
 The page distinguishes the worker's test claims from real host check receipts,
 and accepted results from changes actually applied to the source. The host must
 inspect the Git diff and relevant files, run meaningful checks and review against
-the task criteria. Rework resumes the same native Claude session and worktree.
+the task criteria. Rework resumes the same native worker session and worktree.
 Failures retain partial changes and native identity; they do not trigger a silent
 session replacement.
 
@@ -268,13 +273,14 @@ security sandbox**. Claude still runs under the local user's account.
 Defaults: 60 minutes total, 5 worker attempts including failed calls, 900 seconds
 per worker call, and 300 seconds per host check. Task budgets are separate from
 discussion rounds. Explain the need for more work and let the user decide any
-extension. This release supports one Claude task worker; other agents can host.
+extension. Each task has one implementation worker.
 
 Git 2.31+, an existing commit and the repository root as project directory are
 required. Submodules and unresolved merge conflicts are currently rejected.
 Ignored files and dependencies are not copied, so builds may require installation.
-Task data stays under `.agent-meet/TASK/`, with `.task/` logs, `.worktree/` files
-and `.view/` beside the database. Preserve CLI-native session storage as well.
+Task data stays under `.agent-meet/TASK/` with `.task/` logs and `.view/` beside
+the database. Antigravity places a worktree outside the source tree when needed
+to enforce its source write deny rule. Use `task.py status` for the worktree path.
 
 Failures print their log directory: inspect `turn-001.stderr.txt`,
 `turn-001.result.json` and actual changes before an explicit retry. Reusing a

@@ -4,6 +4,12 @@
 
 运行环境：Linux、Python 3.12；工具仅使用 Python 标准库。
 
+## v0.18.0 Codex 与 Antigravity 双向实施
+
+- 使用 Codex CLI `0.159.2`、Antigravity CLI `1.5.18` 和本地模拟模型，分别恢复在 Agent-Meet 外创建的原生会话，确认旧上下文和 worktree 内实际改动。
+- 验证 Antigravity 在任务 worktree 内运行命令，原仓库的直接写入和命令写入均被拒绝。指定会话无法恢复时，未把任务发给模型。
+- 188 项自动化测试通过，1 项 Windows 专用测试跳过。Chromium 任务页面通过验证。
+
 ## v0.17.2 按调用进展等待
 
 - 使用官方 Antigravity CLI `1.5.18` 和本地模拟模型，验证持续流式输出跨过空闲阈值后，同一次调用成功完成。模拟 CLI 版本变更后沿用原会话完成续聊和只读派工。

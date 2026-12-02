@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.18.0 — Codex and Antigravity implementation workers
+
+- Use Codex CLI or Antigravity CLI to edit and test code in an isolated Git worktree. Any capable agent can host and accept the result.
+- Select an existing native session with `--session-id` for a standalone or in-meeting implementation task. Sessions from outside Agent-Meet can retain their original context through implementation and rework.
+- Verify the requested Antigravity session before sending the task. Configure its sandbox to allow writes to the task worktree and deny writes to the source repository.
+
 ## 0.17.2 — Progress-aware discussion timeouts
 
 - Keep the same discussion call running while the CLI reports progress. By default, end the call after 180 seconds without visible progress or 600 seconds total. Explicit call limits and room deadlines take precedence.

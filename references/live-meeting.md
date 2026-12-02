@@ -97,7 +97,9 @@ described in [hosts and adapters](agent-adapters.md#backends-sessions-and-bounda
 
 Use the same `assign` command with `--type implementation` and a task spec that
 describes the requested change and acceptance checks. The assignee must be a
-Claude role. `run` creates an isolated Git worktree and starts a native execution
+Claude Code, Codex CLI or Antigravity CLI role. Pass `--session-id NATIVE_UUID`
+to use an existing conversation for implementation, including one created
+outside Agent-Meet. `run` creates an isolated Git worktree and starts or resumes the native execution
 session using that role's CLI and model. Later attempts resume that execution
 session. It has its own context and cannot inherit the discussion session's
 working directory, so include the selected evidence and constraints in the task.

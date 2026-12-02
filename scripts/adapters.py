@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 import uuid
+from pathlib import Path
 
 import chat
 import processes
@@ -30,8 +31,8 @@ class Legacy:
 
     def command(self, args, directory, run_directory, info, prefix, answer_path, RESPONSE_SCHEMA):
         backend = self.backend
+        task = getattr(args, "task_mode", False)
         if backend == "claude":
-            task = getattr(args, "task_mode", False)
             tools = "Read,Glob,Grep,Edit,Write,Bash" if task else "Read,Glob,Grep"
             command = prefix + ["-p", "--output-format", "json", "--json-schema", json.dumps(RESPONSE_SCHEMA),
                                 "--tools", tools, "--allowedTools", tools,
@@ -44,10 +45,11 @@ class Legacy:
         elif backend == "codex":
             schema_path = run_directory / "response-schema.json"
             write_json(schema_path, RESPONSE_SCHEMA)
-            # Parent exec flags also apply to resume. Protocol writes happen in this
-            # runner; the model gets a read-only sandbox and no approval bypass.
-            command = prefix + ["exec", "--sandbox", "read-only", "--cd", args.cwd,
+            # Parent exec flags also apply to resume with an explicitly chosen cwd.
+            command = prefix + ["exec", "--sandbox", "workspace-write" if task else "read-only", "--cd", args.cwd,
                                 "-c", 'approval_policy="never"']
+            if task:
+                command += ["-c", "sandbox_workspace_write.writable_roots=[]"]
             if getattr(args, "model", None):
                 command += ["--model", args.model]
             if info.get("native_session_id"):
@@ -59,6 +61,20 @@ class Legacy:
             command += ["-"]
         return command, None
 
+    def started_session(self, output_path, directory, info):
+        if self.backend != "codex" or not info.get("task_mode"):
+            return None
+        try:
+            with output_path.open("rb") as output:
+                line = output.readline(64 * 1024)
+            if line.endswith(b"\n"):
+                start = json.loads(line)
+                if isinstance(start, dict) and start.get("type") == "thread.started":
+                    return str(uuid.UUID(start["thread_id"]))
+        except (OSError, ValueError, KeyError, AttributeError, TypeError):
+            pass
+        return None
+
     def parse(self, output_path, answer_path, directory, info):
         backend = self.backend
         if backend == "codex":
@@ -67,8 +83,13 @@ class Legacy:
                 chat.fail(f"invalid Codex JSONL output; see {output_path}")
             if any(row.get("type") in ("error", "turn.failed") for row in records):
                 chat.fail(f"Codex reported a failed turn; see {output_path}")
-            session = next((row.get("thread_id") for row in records if row.get("type") == "thread.started"),
-                           info.get("native_session_id"))
+            if info.get("task_mode"):
+                session = session_ids(records, "thread_id", event_type="thread.started")
+                if not any(row.get("type") == "turn.completed" for row in records):
+                    chat.fail(f"Codex did not complete the task turn; see {output_path}")
+            else:
+                session = next((row.get("thread_id") for row in records if row.get("type") == "thread.started"),
+                               info.get("native_session_id"))
             result = json.loads(answer_path.read_text(encoding="utf-8-sig"))
             if not isinstance(result, dict):
                 chat.fail("Codex returned an invalid structured response")
@@ -146,11 +167,15 @@ def message_progress(event):
                for part in parts)
 
 
-def response(text):
+def json_response(text):
     text = text.strip()
     if text.startswith("```json\n") and text.endswith("```"):
         text = text[8:-3].strip()
-    value = json.loads(text)
+    return json.loads(text)
+
+
+def response(text):
+    value = json_response(text)
     if not isinstance(value, dict) or set(value) != {"action", "text", "decision", "conclusion"}:
         chat.fail("agent returned no valid discussion response object")
     if value["action"] not in ("send", "propose", "review") or not isinstance(value["text"], str) or value["decision"] not in ("none", "accept", "reject"):
@@ -507,20 +532,27 @@ class Antigravity:
     def agent_name(directory):
         return "agent-meet-" + uuid.uuid5(uuid.NAMESPACE_URL, directory.as_uri()).hex[:12]
 
-    def workspace(self, directory):
+    def workspace(self, directory, args):
         # CLI custom agents are discovered by name. Keep the definition in
-        # the room's data and add the original project as a workspace folder.
-        root = directory / "agy-workspace"
+        # runner data and add the requested directory as a workspace folder.
+        task = getattr(args, "task_mode", False)
+        worktree = Path(args.cwd)
+        root = worktree.with_name(worktree.name + ".agy") if task else directory / "agy-workspace"
         agents = root / ".agents" / "agents"
         agents.mkdir(parents=True, exist_ok=True)
         agent = self.agent_name(directory)
+        title = "Agent-Meet task implementer" if task else "Read-only Agent-Meet participant"
+        policy = "auto" if task else "off"
+        tools = ("view_file, grep_search, find_by_name, list_dir, edit_file, write_file, run_command, finish"
+                 if task else "view_file, search_web, finish")
+        instructions = ("Use the assigned Git worktree for file edits and commands." if task else
+                        "Evaluate the meeting brief and evidence using only read-only tools.")
         manifest = (
             f"---\nname: {agent}\n"
-            "description: Read-only Agent-Meet participant\n"
-            "mainAgent: true\nsubagent: false\ncommandExecutionPolicy: off\n"
-            "tools: [view_file, search_web, finish]\n"
-            "---\n"
-            "Evaluate the meeting brief and evidence using only read-only tools.\n"
+            f"description: {title}\n"
+            f"mainAgent: true\nsubagent: false\ncommandExecutionPolicy: {policy}\n"
+            f"tools: [{tools}]\n"
+            f"---\n{instructions}\n"
         )
         definition = agents / (agent + ".md")
         definition.write_text(manifest, encoding="utf-8")
@@ -530,6 +562,13 @@ class Antigravity:
         command = prefix + ["--input-format", "stream-json", "--output-format", "stream-json",
                             "--disable-slash-commands", "--agent", self.agent_name(directory),
                             "--add-dir", args.cwd, "--log-file", str(run_directory / "agy.log")]
+        if getattr(args, "task_mode", False):
+            # An adopted AGY session can retain its original workspace roots.
+            # Name the task worktree explicitly for both file tools and the sandbox.
+            settings = {"allowNonWorkspaceAccess": False, "toolPermission": "proceed-in-sandbox",
+                        "permissions": {"allow": [f"write_file({args.cwd})"],
+                                        "deny": [f"write_file({args.task_source})", "mcp(*)"]}}
+            command += ["--mode", "accept-edits", "--sandbox", "--settings", json.dumps(settings)]
         if info.get("native_session_id"):
             command += ["--conversation", info["native_session_id"]]
         if getattr(args, "model", None):
@@ -540,7 +579,41 @@ class Antigravity:
     def encode_prompt(prompt):
         return json.dumps({"event": "user", "message": {"content": prompt}}) + "\n"
 
-    def started_session(self, output_path, directory):
+    def session_from_init(self, start, directory):
+        if not isinstance(start, dict) or start.get("event") != "init":
+            return None
+        init, session = start.get("init"), start.get("conversation_id")
+        if isinstance(init, dict) and init.get("agent") == self.agent_name(directory) and isinstance(session, str):
+            try:
+                if str(uuid.UUID(session)) == session:
+                    return session
+            except ValueError:
+                pass
+        return None
+
+    def task_exchange(self, args, process, source, output, info, on_progress, *, directory):
+        # AGY can open a new conversation if --conversation cannot be resolved.
+        # Its startup frame precedes stdin, so confirm identity before sending work.
+        limit = 64 * 1024
+        line = process.stdout.readline(limit + 1)
+        output.write(line)
+        output.flush()
+        path = Path(output.name)
+        if not line.endswith(b"\n") or len(line) > limit:
+            chat.fail(f"Antigravity did not report a valid task startup frame; see {path}")
+        session = self.session_from_init(json.loads(line), directory)
+        if not session:
+            chat.fail(f"Antigravity did not start the configured task agent; see {path}")
+        if info.get("native_session_id") and session != info["native_session_id"]:
+            chat.fail(f"Antigravity could not resume the exact requested session; see {path}")
+        process.stdin.write(source.read())
+        process.stdin.close()
+        while chunk := process.stdout.read1(65536):
+            output.write(chunk)
+            output.flush()
+        return self.parse(path, None, directory, info)
+
+    def started_session(self, output_path, directory, info):
         # A timed-out turn can already have a valid, resumable conversation.
         # Read only the complete startup frame, even if the stream ends mid-line.
         try:
@@ -548,14 +621,7 @@ class Antigravity:
                 line = output.readline(64 * 1024)
             if not line.endswith(b"\n"):
                 return None
-            start = json.loads(line.decode("utf-8-sig"))
-            if not isinstance(start, dict) or start.get("event") != "init":
-                return None
-            init = start.get("init")
-            session = start.get("conversation_id")
-            if isinstance(init, dict) and init.get("agent") == self.agent_name(directory) and isinstance(session, str):
-                if str(uuid.UUID(session)) == session:
-                    return session
+            return self.session_from_init(json.loads(line), directory)
         except (OSError, ValueError):
             pass
         return None
@@ -572,7 +638,7 @@ class Antigravity:
         if (start.get("event") != "init" or not isinstance(init, dict)
                 or init.get("agent") != self.agent_name(directory)
                 or any(row.get("event") == "init" for row in rows[1:])):
-            chat.fail(f"Antigravity did not select the meeting's read-only agent; see {output_path}")
+            chat.fail(f"Antigravity did not select the configured Agent-Meet agent; see {output_path}")
         session = session_ids([start, final], "conversation_id")
         if start.get("conversation_id") != session or final.get("conversation_id") != session:
             chat.fail(f"Antigravity did not confirm its native conversation ID; see {output_path}")
@@ -581,7 +647,8 @@ class Antigravity:
                                    code="backend_timeout")
         if not isinstance(final.get("response"), str):
             chat.fail(f"Antigravity did not complete a successful response; see {output_path}")
-        return response(final["response"]), session
+        decode = json_response if info.get("task_mode") else response
+        return decode(final["response"]), session
 
 
 class ZCodeConnection:

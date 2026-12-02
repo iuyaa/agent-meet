@@ -5,6 +5,7 @@ import argparse
 import concurrent.futures
 import contextlib
 import errno
+import functools
 import json
 import os
 import shutil
@@ -262,7 +263,7 @@ def model_response(args, directory, run_directory, info, prompt, turn, response_
     answer_path = run_directory / f"turn-{turn:03d}.answer.json"
     adapter = adapters.get(backend)
     workspace = getattr(adapter, "workspace", None)
-    cwd = workspace(directory) if workspace else args.cwd
+    cwd = workspace(directory, args) if workspace else args.cwd
     command, environment = adapter.command(args, directory, run_directory, info, prefix, answer_path, schema)
     if adapter.prompt_schema:
         prompt = "Return ONLY one JSON object matching this schema (no commentary outside JSON):\n" + json.dumps(schema) + "\n" + prompt
@@ -272,7 +273,8 @@ def model_response(args, directory, run_directory, info, prompt, turn, response_
     output_path = run_directory / f"turn-{turn:03d}.result.json"
     error_path = run_directory / f"turn-{turn:03d}.stderr.txt"
     # Prompt text goes through stdin, never through a shell or command argument.
-    exchange = getattr(adapter, "exchange", None)
+    task_exchange = getattr(adapter, "task_exchange", None) if getattr(args, "task_mode", False) else None
+    exchange = functools.partial(task_exchange, directory=directory) if task_exchange else getattr(adapter, "exchange", None)
     exchange_progress = threading.Event() if exchange else None
     progress_event = getattr(adapter, "progress", None)
     adaptive = args.turn_timeout is None
@@ -338,7 +340,7 @@ def model_response(args, directory, run_directory, info, prompt, turn, response_
             started_session = getattr(adapter, "started_session", None)
             if started_session and not info.get("native_session_id"):
                 output.close()
-                session = started_session(output_path, directory)
+                session = started_session(output_path, directory, info)
                 if session:
                     info["native_session_id"] = session
     if process.returncode:

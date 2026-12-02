@@ -14,11 +14,12 @@ $agent-meet Ask Claude to review this proposal, focusing on boundaries and failu
 
 Follow the messages, drafts, reviews, and final conclusion in a local group chat page.
 
-You can also delegate implementation, tests and code review to one Claude Code
-worker in an isolated Git worktree. The current host inspects the actual diff,
+You can also delegate implementation, tests and code review to one Claude Code,
+Codex CLI or Antigravity CLI worker in an isolated Git worktree. The current host inspects the actual diff,
 runs checks, sends rework to the same native session, accepts, and applies the
 result. Current uncommitted source edits become the task's starting snapshot.
-Any capable agent may host; editable task workers currently support Claude only.
+Any capable agent may host. Supply a native session UUID to continue an existing
+worker conversation, including one started outside Agent-Meet.
 Tasks default to 60 minutes and 5 attempts, separate from discussion rounds.
 Git 2.31+ and an existing commit are required; dependencies are not copied.
 See [task usage](docs/USAGE.en.md#implementation-test-and-code-review-tasks).
@@ -81,7 +82,7 @@ Different roles using the same backend have separate sessions. The host can also
 Bring a developer into the current meeting. Ask them to check the interface constraints, cite the source, and bring their findings back to this discussion.
 ```
 
-The host can invite a new role or assign work to someone already present. A role with native web access can research public sources and return citations to the room. For code changes, a Claude role can work in an isolated Git worktree for the host to review and apply. [In-meeting invitations and assignments](docs/USAGE.en.md#in-meeting-invitations-and-assignments)
+The host can invite a new role or assign work to someone already present. A role with native web access can research public sources and return citations to the room. Claude Code, Codex CLI and Antigravity CLI can implement changes in an isolated worktree for the host to review and apply. [In-meeting invitations and assignments](docs/USAGE.en.md#in-meeting-invitations-and-assignments)
 
 **Continue the same discussion**
 

@@ -1,6 +1,6 @@
 ---
 name: agent-meet
-description: Check for Agent-Meet updates before use. Discuss across Codex, Claude, pi, OpenCode, DeepSeek Harness, Qwen Code, ZCode, Hermes Agent, Qoder and Antigravity from the original host conversation. Invite roles, assign read-only work or Claude implementation in an isolated Git worktree, and review results in the same room. Resume native sessions for continuation and rework. Requires Python 3 and configured local role CLIs.
+description: Check for Agent-Meet updates before use. Discuss across Codex, Claude, pi, OpenCode, DeepSeek Harness, Qwen Code, ZCode, Hermes Agent, Qoder and Antigravity from the original host conversation. Invite roles, assign read-only work or implementation to Claude, Codex or Antigravity, and review results in the same room. Use an isolated Git worktree for implementation and resume a specified native session for execution or rework. Requires Python 3 and configured local role CLIs.
 ---
 
 # Agent-Meet
@@ -70,11 +70,14 @@ configuration to the agents. A DSH role still supports the task-specific
 
 **For standalone coding, fixing, testing or code-review assignments to Claude**, read
 [task workflow](references/task-workflow.md) FIRST and use `scripts/task.py`.
-Keep this original conversation as host; one Claude worker edits an isolated Git
-worktree. Inspect actual Git changes, run meaningful host checks, review or send
+Keep this original conversation as host. One Claude Code, Codex CLI or
+Antigravity CLI worker edits an isolated Git worktree. If the user supplies an
+existing native session UUID, pass it with `task.py init --session-id` or
+`meeting.py assign --session-id`. This also works for a session started outside
+Agent-Meet. Inspect actual Git changes, run meaningful host checks, review or send
 rework to the SAME native session, then apply accepted changes when authorized.
 Task budgets default to 60 minutes and 5 attempts, not discussion rounds. Only
-Claude is currently an editable task backend. Do not route implementation through
+Claude Code is the default worker. Do not route implementation through
 the read-only discussion protocol below. Discussion-only requests still use it.
 
 **Discussion default: YOU remain the main participant in this existing conversation.**

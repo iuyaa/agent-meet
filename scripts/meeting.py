@@ -220,11 +220,15 @@ def assign(args):
         chat.fail("minutes must be greater than 0 and at most 1440; attempts must be 1–100")
     data = {"task_id": args.task_id, "assignee": args.to, "type": args.type, "spec": spec,
             "evidence_event_ids": args.evidence_event, "minutes": args.minutes, "attempts": args.attempts}
+    resume_id = task.native_session_id(getattr(args, "session_id", None))
+    if resume_id and args.type != "implementation":
+        chat.fail("--session-id requires an implementation task")
     if args.web_search:
         data["web_search"] = True
+    intent = {**data, "session_id": resume_id} if resume_id else data
     with locked(args.room), chat.database(args.room, write=True) as conn:
         current = check_host(conn, args.agent)
-        previous = host_event(conn, args, "meeting_assignment", data)
+        previous = host_event(conn, args, "meeting_assignment", intent)
         if previous:
             return {"event": previous, "duplicate": True, "status": current}
         before_draft(conn, current)
@@ -233,15 +237,18 @@ def assign(args):
         if args.web_search and (args.type != "readonly" or not getattr(
                 peer.adapters.get(role["backend"]), "supports_web_search", False)):
             chat.fail("--web-search requires a read-only task assigned to a DSH role")
-        if args.type == "implementation" and role["backend"] != "claude":
-            chat.fail("implementation currently requires a Claude role; use read-only work for other backends")
+        if args.type == "implementation" and role["backend"] not in task.BACKENDS:
+            chat.fail("implementation requires a Claude Code, Codex CLI or Antigravity CLI role")
         refs = evidence(conn, args.evidence_event)
         if args.type == "implementation":
             task.validate_spec(implementation_spec(spec, refs))
         if any(item["id"] == args.task_id for item in current.get("work_items", [])):
             chat.fail("task ID already exists in this meeting")
+        if resume_id:
+            settings.setdefault("implementation_sessions", {})[args.task_id] = resume_id
+            conn.execute("UPDATE group_config SET body=?", (task.payload(settings),))
         event = record(conn, args.agent, "meeting_assignment", args.request_id,
-                       {**data, "intent": signature(data), "state": "assigned"})
+                       {**data, "intent": signature(intent), "state": "assigned"})
         result = {"event": event, "duplicate": False, "status": chat.state(conn)}
         if args.type == "implementation":
             result["task_room"] = str(linked_room(args.room, args.task_id))
@@ -369,7 +376,8 @@ def run(args):
                 spec_file = child.parent / "spec.json"
                 peer.write_json(spec_file, implementation_spec(data["spec"], refs))
                 task.init(argparse.Namespace(room=str(child), cwd=settings["cwd"], main=args.agent, task_file=spec_file,
-                                             minutes=data["minutes"], attempts=data["attempts"], cli=role["cli"],
+                                             minutes=data["minutes"], attempts=data["attempts"], cli=role["cli"], backend=role["backend"],
+                                             session_id=settings.get("implementation_sessions", {}).get(args.task_id),
                                              model=role.get("model"), meeting_room=args.room,
                                              meeting_task_id=args.task_id))
             result = invoke_child(args, "run", argparse.Namespace(
@@ -455,7 +463,7 @@ def sync_child(args, child):
             kind, body = public_child_body(event)
             if not kind:
                 continue
-            sender = item["assignee"] if event["sender"] == "claude-worker" else args.agent
+            sender = item["assignee"] if event["sender"] != args.agent else args.agent
             key = f"meeting-internal-{args.task_id}-{event['id']}"
             if conn.execute("SELECT 1 FROM events WHERE sender=? AND request_id=?", (sender, key)).fetchone():
                 continue
@@ -536,6 +544,7 @@ def main(argv=None):
             p.add_argument("--to", required=True)
             p.add_argument("--type", choices=("readonly", "implementation"), required=True)
             p.add_argument("--file", required=True)
+            p.add_argument("--session-id", help="resume this native session for implementation")
             p.add_argument("--web-search", action="store_true", help="allow public web sources in this DSH read-only task")
             p.add_argument("--minutes", type=float, default=60, help="implementation task time budget")
             p.add_argument("--attempts", type=int, default=5)
