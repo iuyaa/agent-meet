@@ -4,6 +4,11 @@
 
 Environment: Linux and Python 3.12. Runtime tools use only the Python standard library.
 
+## v0.18.1 Codex worktree permissions
+
+- Regression coverage verifies that a Windows worktree path containing spaces and non-ASCII characters reaches `--cd`, `--add-dir` and `writable_roots` on resume.
+- The native Codex CLI on Linux resumed the existing session against a local model fixture. The task worktree was writable and a write to the source repository was denied. Native Windows validation is pending.
+
 ## v0.18.0 Codex and Antigravity implementation
 
 - Ran Codex CLI `0.159.2` and Antigravity CLI `1.5.18` with local model fixtures. Both resumed sessions created outside Agent-Meet, retained prior context and edited the task worktree.

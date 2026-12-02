@@ -52,6 +52,9 @@ if backend == 'codex':
     assert args[args.index('--sandbox') + 1] == 'workspace-write'
     worktree = pathlib.Path(args[args.index('--cd') + 1])
     assert worktree == pathlib.Path.cwd()
+    assert pathlib.Path(args[args.index('--add-dir') + 1]) == worktree
+    roots = next(arg.split('=', 1)[1] for arg in args if arg.startswith('sandbox_workspace_write.writable_roots='))
+    assert json.loads(roots) == [str(worktree)]
     requested = args[-2] if 'resume' in args else None
 else:
     assert '--sandbox' in args and args[args.index('--mode') + 1] == 'accept-edits'

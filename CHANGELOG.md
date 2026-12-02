@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.18.1 — Explicit Codex task worktree permissions
+
+- Register the task worktree explicitly as the working directory and writable root when starting or resuming a Codex implementation session.
+- Keep Codex in workspace-write mode and grant only the task worktree as an additional writable root. This addresses the missing explicit root in the Windows worktree access report.
+
 ## 0.18.0 — Codex and Antigravity implementation workers
 
 - Use Codex CLI or Antigravity CLI to edit and test code in an isolated Git worktree. Any capable agent can host and accept the result.

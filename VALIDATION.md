@@ -4,6 +4,11 @@
 
 运行环境：Linux、Python 3.12；工具仅使用 Python 标准库。
 
+## v0.18.1 Codex 工作副本授权
+
+- 回归测试验证恢复会话时，含空格和中文的 Windows worktree 路径正确传给 `--cd`、`--add-dir` 和 `writable_roots`。
+- Linux 上用真实 Codex CLI 和本地模拟模型恢复原会话。任务 worktree 可写，源仓库写入被拒绝。Windows 实机复测待完成。
+
 ## v0.18.0 Codex 与 Antigravity 双向实施
 
 - 使用 Codex CLI `0.159.2`、Antigravity CLI `1.5.18` 和本地模拟模型，分别恢复在 Agent-Meet 外创建的原生会话，确认旧上下文和 worktree 内实际改动。

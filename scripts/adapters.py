@@ -49,7 +49,9 @@ class Legacy:
             command = prefix + ["exec", "--sandbox", "workspace-write" if task else "read-only", "--cd", args.cwd,
                                 "-c", 'approval_policy="never"']
             if task:
-                command += ["-c", "sandbox_workspace_write.writable_roots=[]"]
+                # Declare the task root explicitly for resumed sessions and Windows sandbox setup.
+                roots = json.dumps([args.cwd], ensure_ascii=False)
+                command += ["--add-dir", args.cwd, "-c", f"sandbox_workspace_write.writable_roots={roots}"]
             if getattr(args, "model", None):
                 command += ["--model", args.model]
             if info.get("native_session_id"):
