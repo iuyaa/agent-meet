@@ -199,7 +199,7 @@ def snapshot(args):
 
 def publish(directory, info, state, **extra):
     info.pop("error_code", None)
-    if state != "thinking":
+    if state != "thinking" and not info.get("task_mode"):
         info.pop("call_started_at", None)
         info.pop("last_progress_at", None)
     info.update(state=state, updated_at=chat.utc(time.time()), **extra)
@@ -223,9 +223,11 @@ def check_stop(args, directory, *, discussion_reply=False):
 class ProgressLog:
     """Read new complete CLI events without consuming or changing the saved output."""
 
-    def __init__(self, stream, is_progress):
+    def __init__(self, stream, is_progress, task_activity=None):
         self.stream = stream
         self.is_progress = is_progress
+        self.task_activity = task_activity
+        self.stage = None
         self.discarding = False
 
     def advanced(self):
@@ -251,7 +253,12 @@ class ProgressLog:
                 event = json.loads(line)
             except (ValueError, RecursionError):
                 continue
-            if isinstance(event, dict) and self.is_progress(event):
+            if not isinstance(event, dict):
+                continue
+            stage = self.task_activity(event) if self.task_activity else None
+            if stage:
+                self.stage = stage
+            if stage or self.is_progress(event):
                 advanced = True
         return advanced
 
@@ -277,6 +284,8 @@ def model_response(args, directory, run_directory, info, prompt, turn, response_
     exchange = functools.partial(task_exchange, directory=directory) if task_exchange else getattr(adapter, "exchange", None)
     exchange_progress = threading.Event() if exchange else None
     progress_event = getattr(adapter, "progress", None)
+    task_mode = bool(getattr(args, "task_mode", False))
+    task_activity = getattr(adapter, "task_activity", None) if task_mode else None
     adaptive = args.turn_timeout is None
     hard_limit = MAX_DISCUSSION_CALL if adaptive else args.turn_timeout
     parsed = None
@@ -284,8 +293,8 @@ def model_response(args, directory, run_directory, info, prompt, turn, response_
         source = stack.enter_context(input_path.open("rb"))
         output = stack.enter_context(output_path.open("wb"))
         error = stack.enter_context(error_path.open("wb"))
-        progress = ProgressLog(stack.enter_context(output_path.open("rb")), progress_event) if progress_event else None
-        launch = processes.owned if getattr(args, "task_mode", False) or getattr(adapter, "owned_process", False) else legacy_process
+        progress = ProgressLog(stack.enter_context(output_path.open("rb")), progress_event, task_activity) if progress_event else None
+        launch = processes.owned if task_mode or getattr(adapter, "owned_process", False) else legacy_process
         worker = None
         try:
             check_stop(args, directory, discussion_reply=discussion_reply)
@@ -293,6 +302,8 @@ def model_response(args, directory, run_directory, info, prompt, turn, response_
                         stdout=subprocess.PIPE if exchange else output, stderr=error, env=environment) as process:
                 started = last_progress = time.monotonic()
                 reported_progress = None
+                if task_mode:
+                    info["task_stage"] = "waiting_output"
                 publish(directory, info, "thinking", child_pid=process.pid, turn=turn,
                         call_started_at=chat.utc(time.time()), last_progress_at=None)
                 try:
@@ -315,11 +326,16 @@ def model_response(args, directory, run_directory, info, prompt, turn, response_
                         if now - started >= hard_limit:
                             raise chat.CallTimeout(f"{backend.title()} turn timed out after {hard_limit}s; "
                                                    f"see {error_path} and {output_path}")
-                        if (progress and progress.advanced()) or (exchange_progress and exchange_progress.is_set()):
+                        log_advanced = progress and progress.advanced()
+                        if log_advanced or (exchange_progress and exchange_progress.is_set()):
                             if exchange_progress:
                                 exchange_progress.clear()
                             last_progress = now
-                            if reported_progress is None or now - reported_progress >= 2:
+                            stage = progress.stage if progress else None
+                            stage_changed = stage and stage != info.get("task_stage")
+                            if stage_changed:
+                                info["task_stage"] = stage
+                            if stage_changed or reported_progress is None or now - reported_progress >= 2:
                                 publish(directory, info, "thinking", last_progress_at=chat.utc(time.time()))
                                 reported_progress = now
                         if adaptive and now - last_progress >= IDLE_TIMEOUT:
@@ -329,6 +345,8 @@ def model_response(args, directory, run_directory, info, prompt, turn, response_
                     if worker:
                         parsed = outcome.result()
                 finally:
+                    if task_mode:
+                        info["task_stage"] = "collecting_result"
                     publish(directory, info, "running", child_pid=None)
         finally:
             if worker:

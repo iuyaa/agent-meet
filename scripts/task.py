@@ -25,6 +25,7 @@ import runtime
 import storage
 import taskgit
 import taskqueue
+import transcript
 
 SCHEMA = """
 CREATE TABLE task (singleton INTEGER PRIMARY KEY CHECK(singleton=1), settings TEXT NOT NULL);
@@ -355,19 +356,23 @@ def run_direct(args):
                                         meeting_room=value["init"].get("meeting_room"),
                                         turn_timeout=args.turn_timeout, task_mode=True, task_initial_session=new_claude,
                                         task_host_ops=host_ops, task_source=value["source"])
-        info = {"native_session_id": native_id, "agent": worker, "task_mode": True}
+        info = {"native_session_id": native_id, "agent": worker, "task_mode": True,
+                "task_attempt": value["attempts"]}
         needs_brief = not value.get("last_result")
         context = {"worktree": value["worktree"], "host_ops": host_ops, "task": value["spec"] if needs_brief else None,
                    "starting_snapshot_commit": value["base_commit"], "original_source_head": value["source_head"],
                    "instruction": "Execute the authorized host/ops task" if (needs_brief and host_ops) else ("Implement the task" if needs_brief else "Continue the original task; address the host feedback and actual check results below."),
                    "host_feedback": value.get("feedback")}
         try:
+            peer.publish(area, info, "running", task_stage="preparing")
             if getattr(args, "on_started", None):
                 args.on_started()
             rules = OPS_RULES if host_ops else RULES
-            result = peer.model_response(model_args, area, call_dir, info, rules + "\n" + payload(context), 1, RESPONSE_SCHEMA)
+            with transcript.capture(call_dir, backend, info, fresh=new_claude or not native_id):
+                result = peer.model_response(model_args, area, call_dir, info, rules + "\n" + payload(context), 1, RESPONSE_SCHEMA)
             validate_result(result)
             peer.write_json(call_dir / "response.json", result)
+            peer.publish(area, info, "running", task_stage="checking_changes")
             evidence = taskgit.inspect(value, area)
             with chat.database(args.room, write=True) as conn:
                 active(conn)

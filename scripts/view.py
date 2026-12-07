@@ -27,10 +27,12 @@ import peer
 import processes
 import task  # Preload all installed protocol modules before releasing the viewer lease.
 import taskqueue
+import timeline
+import transcript
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 SKILL_VERSION = (WEB.parent / "VERSION").read_text(encoding="utf-8").strip()
-VIEW_PROTOCOL = 2
+VIEW_PROTOCOL = 5
 ASSETS = {"/": "index.html", "/app.js": "app.js", "/style.css": "style.css",
           "/vendor/marked-17.0.5.js": "vendor/marked-17.0.5.js",
           "/vendor/dompurify-3.4.17.js": "vendor/dompurify-3.4.17.js"}
@@ -56,11 +58,42 @@ def selected_room(room, selected):
     return row['room']
 
 
+def task_transcript(room, query):
+    scope = query.get('scope', ['run'])[0]
+    after = query.get('after', [None])[0]
+    before = query.get('before', [None])[0]
+    cursor = query.get('cursor', [None])[0]
+    if scope not in ('run', 'history') or (after is not None and before is not None):
+        raise ValueError('invalid transcript scope or cursor')
+    if any(value is not None and (not value.isascii() or not value.isdecimal() or len(value) > 20)
+           for value in (after, before)) or (cursor is not None and len(cursor) != 40):
+        raise ValueError('invalid transcript cursor')
+    area = task.directory(room)
+    with chat.database(room) as conn:
+        value = task.config(conn)
+        row = conn.execute("SELECT request_id, state FROM task_calls WHERE kind='run' ORDER BY rowid DESC LIMIT 1").fetchone()
+    running = bool(row and row['state'] == 'running' and value['state'] == 'running')
+    options = {'after': int(after) if after else None, 'before': int(before) if before else None,
+               'cursor': cursor, 'running': running}
+    backend = value.get('backend', 'claude')
+    directory = task.run_directory(area, row['request_id']) if row else None
+    if scope == 'history':
+        data = transcript.read(backend, value['native_session_id'], area, directory, history=True, **options)
+    else:
+        data = timeline.read(backend, value['native_session_id'], area, directory, **options)
+    return data or {'source': None, 'rows': [], 'closed': not running}
+
+
 def snapshot(room):
     with chat.database(room) as conn:
         status = chat.state(conn)
         events = [chat.event(row) for row in conn.execute("SELECT * FROM events ORDER BY id")]
         if status.get("mode") == "task":
+            worker = {}
+            if status["task_state"] == "running" and status["phase"] != "closed":
+                progress = peer.read_status(task.directory(room))
+                if progress.get("task_attempt") == status["attempts"]:
+                    worker = {key: progress[key] for key in ("task_stage", "last_progress_at") if key in progress}
             # Local log filenames, CLI configuration and native IDs stay private.
             def public(value):
                 if isinstance(value, dict):
@@ -70,7 +103,7 @@ def snapshot(room):
                     return [public(v) for v in value]
                 return value
             return public({"status": status, "events": events, "main": status["main"],
-                           "reviewer": status["participants"][1], "model": {}, "worker": {}, "briefing": None,
+                           "reviewer": status["participants"][1], "model": {}, "worker": worker, "briefing": None,
                            "task_queue": taskqueue.queue_state(task.config(conn))})
         if status.get("mode") == "group":
             settings = group.config(conn)
@@ -144,7 +177,14 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             url = urlsplit(self.path)
-            selected = parse_qs(url.query).get('task', [None])[0]
+            query = parse_qs(url.query)
+            selected = query.get('task', [None])[0]
+            if url.path == '/api/task/transcript':
+                try:
+                    self.respond(200, task_transcript(selected_room(self.server.room, selected), query))
+                except (chat.ChatError, ValueError):
+                    self.respond(400, {'error': '当前页面无法读取该会话记录。'})
+                return
             if url.query and (not selected or url.path not in ('/', '/api/state', '/api/export')):
                 self.respond(404, {'error': 'not found'})
                 return

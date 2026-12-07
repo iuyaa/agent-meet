@@ -40,10 +40,10 @@ const $ = (id) => document.getElementById(id);
   });
 })();
 
-function formatElapsed(isoTime) {
+function formatElapsed(isoTime, end = Date.now()) {
   const start = Date.parse(isoTime);
   if (!Number.isFinite(start)) return '';
-  const secs = Math.max(0, Math.floor((Date.now() - start) / 1000));
+  const secs = Math.max(0, Math.floor((end - start) / 1000));
   const m = String(Math.floor(secs / 60)).padStart(2, '0');
   const s = String(secs % 60).padStart(2, '0');
   return `${m}:${s}`;
@@ -771,6 +771,7 @@ async function showTask(id) {
   else url.searchParams.delete('task');
   history.replaceState(null, '', url);
   selectedTask = id;
+  resetTranscript();
   $('task-kind').value = 'new';
   revisionSnapshot = null;
   $('task-submit').disabled = true;
@@ -904,8 +905,152 @@ $('task-compose').addEventListener('submit', async (event) => {
   }
 });
 
+const taskStageLabels = {
+  preparing: '正在准备执行',
+  waiting_output: 'CLI 已启动，等待首次输出',
+  session_ready: 'CLI 已报告会话，等待输出',
+  model_processing: '模型有处理进展',
+  model_reply: '已收到模型输出',
+  command_running: '命令已开始执行',
+  command_finished: '命令执行已结束',
+  command_failed: '命令返回错误',
+  file_operation: '正在操作文件',
+  file_operation_finished: '文件操作已结束',
+  file_operation_failed: '文件操作报错',
+  files_changed: '已报告文件改动',
+  tool_running: '工具调用已开始',
+  tool_finished: '工具调用已结束',
+  collecting_result: '正在读取执行结果',
+  checking_changes: '正在核对工作副本改动',
+};
+
+let transcriptView;
+let runDuration = '';
+
+function resetTranscript(scope = 'run', attempt = null) {
+  transcriptView = { scope, attempt, source: null, rows: new Map(), after: null, before: null, cursor: null };
+  $('transcript-current').setAttribute('aria-pressed', String(scope === 'run'));
+  $('transcript-history').setAttribute('aria-pressed', String(scope === 'history'));
+  $('transcript-older').hidden = true;
+  $('transcript-entries').replaceChildren();
+  $('transcript-source').textContent = '正在读取…';
+  updateTranscriptHeading();
+}
+
+function updateTranscriptHeading() {
+  const view = transcriptView;
+  const label = view.scope === 'history' ? '会话历史' : '执行过程';
+  const count = view.scope === 'run' && Number.isInteger(view.steps) ? ` · ${view.steps} 步` : '';
+  const duration = view.scope === 'run' && runDuration ? ` · ${runDuration}` : '';
+  $('transcript-heading').textContent = label + count + duration;
+}
+
+function transcriptRow(row) {
+  const element = node('div', undefined, 'transcript-row');
+  if (row.position !== undefined) element.dataset.position = row.position;
+  for (const block of row.blocks) {
+    if (block.kind === 'tool') {
+      const label = { started: '执行中', finished: '已完成', failed: '失败', unreported: '结束状态未知' }[block.status] || '已上报';
+      const names = { command_execution: '运行命令', run_command: '运行命令', Bash: '运行命令',
+        file_change: '修改文件', Edit: '修改文件', Write: '写入文件', Read: '读取文件',
+        web_search: '网页搜索', mcp_tool_call: 'MCP 工具' };
+      const card = node('div', undefined, 'transcript-tool');
+      card.append(node('strong', names[block.name] || block.name || '工具调用'),
+        node('span', label, `transcript-tool-status ${block.status || ''}`));
+      if (Number.isInteger(block.exit_code)) card.append(node('span', `退出码 ${block.exit_code}`, 'muted'));
+      element.append(card);
+      continue;
+    }
+    const entry = node('section', undefined, 'transcript-message');
+    const streaming = block.kind === 'output_delta';
+    entry.append(node('h3', streaming ? 'Agent 实时输出' : block.kind === 'user' ? '用户' : 'Agent'),
+      streaming ? node('pre', block.text, 'transcript-output') : markdown(block.text));
+    if (block.truncated) entry.append(node('p', '已截取部分内容', 'muted'));
+    element.append(entry);
+  }
+  return element;
+}
+
+async function refreshTranscript(older = false) {
+  const panel = $('task-transcript');
+  const view = transcriptView;
+  if (panel.hidden || !view || (!panel.open && view.scope === 'history') || view.busy || (older && view.before === null)) return;
+  if (!older && view.scope === 'run' && view.complete) return;
+  const params = new URLSearchParams({ scope: view.scope });
+  if (selectedTask) params.set('task', selectedTask);
+  const offset = older ? view.before : view.after;
+  if (offset !== null && view.cursor) {
+    params.set(older ? 'before' : 'after', offset);
+    params.set('cursor', view.cursor);
+  }
+  view.busy = true;
+  try {
+    const data = await (await api('/api/task/transcript?' + params)).json();
+    if (view !== transcriptView) return;
+    const list = $('transcript-entries');
+    if (!data.incremental) {
+      list.replaceChildren();
+      view.rows.clear();
+      view.before = data.before ?? null;
+    }
+    const fragment = document.createDocumentFragment();
+    for (const incoming of data.rows) {
+      let row = incoming;
+      const existing = view.rows.get(row.id);
+      const block = row.blocks[0];
+      if (existing && block.kind === 'output_delta' && data.source !== 'timeline') {
+        const prior = existing.row.blocks[0];
+        const text = older ? block.text + prior.text : prior.text + block.text;
+        row = { ...row, blocks: [{ ...block, text: text.slice(-6000),
+          truncated: block.truncated || prior.truncated || text.length > 6000 }] };
+      } else if (existing && older) continue;
+      const signature = JSON.stringify(row);
+      if (existing?.signature === signature) continue;
+      const element = transcriptRow(row);
+      view.rows.set(row.id, { element, row, signature });
+      if (existing) existing.element.replaceWith(element);
+      else if (data.source === 'timeline' && data.incremental && !older) {
+        const next = Array.from(list.children).find((child) => Number(child.dataset.position) > row.position);
+        list.insertBefore(element, next || null);
+      } else fragment.append(element);
+    }
+    if (older && data.incremental) {
+      list.prepend(fragment);
+      view.before = data.before ?? null;
+    } else {
+      list.append(fragment);
+      view.after = data.after ?? null;
+      view.cursor = data.cursor ?? null;
+      view.complete = data.closed && Boolean(data.source) && data.after === data.page_end;
+    }
+    view.steps = data.steps;
+    updateTranscriptHeading();
+    const status = view.rows.size
+      ? ({ native: '原生会话记录', timeline: '', runner: '本次 CLI 输出' }[data.source] || '')
+      : view.scope === 'history' ? (data.source ? '暂无可显示的历史消息' : '未找到可读取的会话历史') : '等待执行记录';
+    if ($('transcript-source').textContent !== status) $('transcript-source').textContent = status;
+    $('transcript-older').hidden = view.before === null;
+  } catch (error) {
+    if (view === transcriptView) $('transcript-source').textContent = error.message;
+  } finally {
+    view.busy = false;
+  }
+}
+
+for (const [id, scope] of [['transcript-current', 'run'], ['transcript-history', 'history']]) {
+  $(id).addEventListener('click', () => {
+    if (transcriptView?.scope === scope) return;
+    resetTranscript(scope, currentTaskState?.attempts);
+    refreshTranscript();
+  });
+}
+$('task-transcript').addEventListener('toggle', () => refreshTranscript());
+$('transcript-older').addEventListener('click', () => refreshTranscript(true));
+
 function renderTask(data) {
   const s = data.status;
+  if (!transcriptView || transcriptView.attempt !== s.attempts) resetTranscript(transcriptView?.scope, s.attempts);
+  $('task-transcript').hidden = false;
   const worker = engineName(s.backend || 'claude');
   const isOps = Boolean(s.host_ops);
   stopped = s.phase === 'closed';
@@ -952,12 +1097,22 @@ function renderTask(data) {
             ? 'danger'
             : '');
   const lastStarted = [...data.events].reverse().find((e) => e.kind === 'task_started');
-  const elapsed = !stopped && s.task_state === 'running' && lastStarted ? formatElapsed(lastStarted.created) : '';
+  const running = !stopped && s.task_state === 'running';
+  const elapsed = running && lastStarted ? formatElapsed(lastStarted.created) : '';
+  const lastResult = [...data.events].reverse().find((e) => ['task_result', 'task_failed', 'stopped'].includes(e.kind));
+  const startedAt = Date.parse(lastStarted?.created);
+  const finishedAt = Date.parse(lastResult?.created);
+  runDuration = elapsed || (finishedAt >= startedAt ? formatElapsed(lastStarted.created, finishedAt) : '');
+  updateTranscriptHeading();
+  const stage = running ? taskStageLabels[data.worker?.task_stage] || '等待进展上报' : '';
+  const sinceProgress = running ? formatElapsed(data.worker?.last_progress_at) : '';
   $('activity').textContent =
     label +
+    (stage ? ` · ${stage}` : '') +
     (elapsed ? ` · 已运行 ${elapsed}` : '') +
+    (sinceProgress ? ` · 距上次进展 ${sinceProgress}` : '') +
     (!isOps && s.task_state === 'accepted' && !s.applied ? ' · 改动仍在隔离工作副本，待 apply' : '');
-  $('activity').classList.toggle('busy', !stopped && s.task_state === 'running');
+  $('activity').classList.toggle('busy', running);
   renderTaskOverview(s, data.events, worker);
   $('notice').hidden = true;
   $('stop').textContent = '停止任务';
@@ -1323,7 +1478,10 @@ async function poll() {
 async function refreshState() {
   const path = taskPath('/api/state');
   const data = await (await api(path)).json();
-  if (path === taskPath('/api/state')) render(data);
+  if (path === taskPath('/api/state')) {
+    render(data);
+    if (data.status.mode === 'task') refreshTranscript();
+  }
 }
 $('stop').addEventListener('click', () => {
   if (!stopped) $('stop-dialog').showModal();

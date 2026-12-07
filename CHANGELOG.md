@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.20.0 — Live execution timeline and native session history
+
+- Show the latest reported CLI activity, elapsed time and time since the last update.
+- Display Codex, Claude Code and Antigravity tool calls in an expandable timeline. Updates with the same call ID stay on the same card. Collapsing the timeline keeps the step count and elapsed time visible.
+- Store each attempt's rendered timeline locally. The browser can refresh it and request later updates by sequence.
+- Load the bound native session's history separately, using Codex and Claude Code JSONL or Antigravity's exported transcript when available.
+
 ## 0.19.0 — Dispatch tasks from the local task page
 
 - Submit tasks to a bound Claude Code, Codex CLI or Antigravity CLI session. The host can be any agent that can invoke the task commands.

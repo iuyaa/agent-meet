@@ -29,6 +29,37 @@ class Legacy:
                 and item.get("type") in ("agent_message", "reasoning", "command_execution",
                                          "mcp_tool_call", "web_search"))
 
+    def task_activity(self, event):
+        if self.backend != "codex":
+            return None
+        kind = event.get("type")
+        if kind == "thread.started":
+            return "session_ready"
+        if kind not in ("item.started", "item.updated", "item.completed"):
+            return None
+        item = event.get("item")
+        if not isinstance(item, dict):
+            return None
+        completed = kind == "item.completed"
+        item_type = item.get("type")
+        if item_type == "command_execution":
+            if not completed:
+                return "command_running"
+            exit_code = item.get("exit_code")
+            return ("command_failed" if item.get("status") == "failed" or
+                    isinstance(exit_code, int) and exit_code != 0 else "command_finished")
+        if item_type == "file_change":
+            if not completed:
+                return "file_operation"
+            return "file_operation_failed" if item.get("status") == "failed" else "files_changed"
+        if item_type in ("mcp_tool_call", "web_search"):
+            return "tool_finished" if completed else "tool_running"
+        if item_type == "agent_message":
+            return "model_reply"
+        if item_type == "reasoning":
+            return "model_processing"
+        return None
+
     def command(self, args, directory, run_directory, info, prefix, answer_path, RESPONSE_SCHEMA):
         backend = self.backend
         task = getattr(args, "task_mode", False)
@@ -538,6 +569,29 @@ class Antigravity:
             step.get("step_type") in ("agent_response", "agent_thought") and has_text(step.get("text_delta"))
             or step.get("state") == "DONE" and has_text(step.get("tool_name"))
         )
+
+    @staticmethod
+    def task_activity(event):
+        if event.get("event") == "init":
+            return "session_ready"
+        step = event.get("step_update")
+        if event.get("event") != "step_update" or not isinstance(step, dict):
+            return None
+        step_type = step.get("step_type")
+        if has_text(step.get("text_delta")):
+            if step_type == "agent_response":
+                return "model_reply"
+            if step_type == "agent_thought":
+                return "model_processing"
+        tool = step.get("tool_name")
+        state = step.get("state")
+        if not has_text(tool) or state not in ("ACTIVE", "DONE"):
+            return None
+        if tool == "run_command":
+            return "command_finished" if state == "DONE" else "command_running"
+        if tool in ("view_file", "grep_search", "find_by_name", "list_dir", "edit_file", "write_file"):
+            return "file_operation_finished" if state == "DONE" else "file_operation"
+        return "tool_finished" if state == "DONE" else "tool_running"
 
     @staticmethod
     def agent_name(directory):

@@ -4,6 +4,11 @@
 
 Environment: Linux and Python 3.12. Runtime tools use only the Python standard library.
 
+## v0.20.0 Execution timeline and native session history
+
+- Simulated CLI events cover tool-state updates for all three backends, incremental refresh, older history pages and attempt boundaries. Recorded Antigravity CLI output verifies live rendering and replay without duplicates.
+- Chromium verifies running status, history navigation, tool-card updates, collapsed summaries, reload and narrow layouts.
+
 ## v0.19.0 Browser dispatch and session queues
 
 - Simulated Codex, Claude Code and Antigravity CLIs cover exact session reuse, isolated new tasks, rework in the original worktree, queue cancellation and explicit retries. Submitted work can continue after the browser closes.

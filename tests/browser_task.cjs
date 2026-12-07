@@ -1,6 +1,8 @@
 // Optional browser check. All worker output uses the simulated CLI from test_task.py.
 const { chromium } = require('playwright');
-const { execFileSync } = require('node:child_process');
+const { execFile, execFileSync } = require('node:child_process');
+const { randomUUID } = require('node:crypto');
+const { promisify } = require('node:util');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -41,7 +43,13 @@ let browser;
     { encoding: 'utf8' },
   );
   fs.writeFileSync(cli, fake, { mode: 0o755 });
-  fs.writeFileSync(path.join(root, 'control.json'), '{}');
+  const session = randomUUID();
+  process.env.CLAUDE_CONFIG_DIR = path.join(root, 'claude-config');
+  const nativeProject = path.join(process.env.CLAUDE_CONFIG_DIR, 'projects', 'project');
+  fs.mkdirSync(nativeProject, { recursive: true });
+  const oldMessage = { type: 'user', sessionId: session, message: { role: 'user', content: 'Earlier native conversation' } };
+  fs.writeFileSync(path.join(nativeProject, session + '.jsonl'), JSON.stringify(oldMessage) + '\n');
+  fs.writeFileSync(path.join(root, 'control.json'), JSON.stringify({ native_project: nativeProject }));
   const specFile = path.join(root, 'task.json');
   fs.writeFileSync(
     specFile,
@@ -64,6 +72,8 @@ let browser;
     specFile,
     '--cli',
     cli,
+    '--session-id',
+    session,
   );
   const started = command('view.py', 'start');
   browser = await chromium.launch({
@@ -81,10 +91,42 @@ let browser;
   await page.goto(started.url);
   await page.waitForFunction(() => document.getElementById('phase').textContent === '待执行');
   assert.match(await page.locator('#assessment').innerText(), /返回 42/);
-  const first = command('task.py', 'run', '--request-id', 'run-1');
+  const hold = path.join(root, 'hold-worker');
+  fs.writeFileSync(hold, '');
+  const run = promisify(execFile)(python, [path.join(scripts, 'task.py'), 'run', '--room', room,
+    '--request-id', 'run-1', '--turn-timeout', '20'], { encoding: 'utf8' });
+  // Capture a process error even if the progress assertion fails first.
+  const completed = run.catch((error) => ({ error }));
+  try {
+    await page.waitForFunction(() =>
+      /CLI 已启动，等待首次输出.*已运行/.test(document.getElementById('activity').textContent),
+      undefined, { timeout: 5000 },
+    );
+    const entries = page.locator('#transcript-entries');
+    await entries.getByText('Live session transcript').waitFor({ timeout: 5000 });
+    assert.doesNotMatch(await entries.innerText(), /Earlier native conversation/);
+    await page.locator('#transcript-history').click();
+    await entries.getByText('Earlier native conversation').waitFor({ timeout: 5000 });
+    await page.locator('#transcript-current').click();
+    await entries.getByText('Live session transcript').waitFor({ timeout: 5000 });
+    const card = entries.locator('.transcript-tool');
+    await card.getByText('执行中').waitFor({ timeout: 5000 });
+    assert.match(await card.innerText(), /读取文件/);
+  } finally {
+    fs.unlinkSync(hold);
+  }
+  const { stdout, error } = await completed;
+  if (error) throw error;
+  const first = JSON.parse(stdout);
   await page.waitForFunction(
     () => document.getElementById('phase').textContent === '等待主持人验收',
   );
+  const tool = page.locator('#transcript-entries .transcript-tool');
+  await tool.getByText('已完成').waitFor();
+  assert.equal(await tool.count(), 1);
+  await page.locator('#transcript-heading').click();
+  assert.match(await page.locator('#transcript-heading').innerText(), /执行过程 · 1 步 · \d\d:\d\d/);
+  await page.locator('#transcript-heading').click();
   await page.locator('#expand-all').click();
   assert.equal(await page.locator('.task_result strong').first().innerText(), '实现');
   assert.match(await page.locator('.task_result').innerText(), /尚非宿主验证/);
@@ -92,6 +134,8 @@ let browser;
   await page.locator('.task_result .message-toggle').click();
   await page.reload();
   await page.waitForSelector('.task_result');
+  await tool.getByText('已完成').waitFor();
+  assert.equal(await tool.count(), 1);
   assert.equal(await page.locator('.task_result .message-body').isVisible(), false);
   const argvFile = path.join(root, 'check.json');
   fs.writeFileSync(argvFile, JSON.stringify([python, '-m', 'unittest', '-v']));
@@ -167,7 +211,7 @@ let browser;
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   assert.deepEqual(errors, []);
   console.log(
-    'Task browser checks passed: new task submissions, revisions, reload, Markdown, folding, checks, acceptance/application, export, privacy, and mobile layout.',
+    'Task browser checks passed: live progress, native transcript, session history, submissions, revisions, reload, Markdown, checks, export, privacy, and mobile layout.',
   );
 })()
   .finally(async () => {

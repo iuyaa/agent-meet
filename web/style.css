@@ -983,8 +983,90 @@ h1 {
 }
 
 .compose-hint[hidden],
-.task-compose[hidden] {
+.task-compose[hidden],
+.task-transcript[hidden] {
   display: none;
+}
+
+.task-transcript {
+  margin-left: 46px;
+  padding: 12px 16px;
+  min-width: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.task-transcript > summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+
+.transcript-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0;
+}
+
+.transcript-controls button[aria-pressed='true'] {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+
+.transcript-row {
+  border-top: 1px solid var(--border);
+  padding: 8px 0;
+  overflow-wrap: anywhere;
+}
+
+.transcript-message h3 {
+  margin: 0 0 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.transcript-tool {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 7px 10px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+}
+
+.transcript-tool-status {
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-size: 12px;
+  background: var(--surface-elevated);
+}
+
+.transcript-tool-status.started {
+  color: var(--info);
+  background: var(--info-soft);
+}
+
+.transcript-tool-status.finished {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.transcript-tool-status.failed {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.transcript-output {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 24em;
+  overflow: auto;
 }
 
 .task-compose {
@@ -1636,7 +1718,8 @@ dialog p {
   }
   .activity,
   .compose-hint,
-  .task-compose {
+  .task-compose,
+  .task-transcript {
     margin-left: 0;
   }
   .connection {

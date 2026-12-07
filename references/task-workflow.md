@@ -173,6 +173,24 @@ python3 /path/to/agent-meet/scripts/task.py extend --room ROOM --as HOST \
 python3 /path/to/agent-meet/scripts/chat.py export --room ROOM --output NEW_REPORT.md
 ```
 
+The page shows the last reported execution stage, elapsed time and time since the
+latest progress event. Live stages reflect the events available from each CLI.
+Codex and Antigravity can report command or tool activity. Claude Code in JSON
+mode reports its result at the end of the call.
+
+In **Execution transcript**, **This run** shows progress for the selected attempt.
+Tool updates stay on the same card when the CLI provides a call ID. Collapsing
+the panel leaves the step count and elapsed time visible. The local viewer
+indexes the captured Codex and Antigravity output and Claude Code's current-run
+transcript into a per-attempt SQLite file. Reconnects request changes by sequence.
+
+**Session history** reads earlier messages from the bound session. Codex reads
+uncompressed rollout JSONL under `CODEX_HOME`, Claude Code reads project JSONL
+under `CLAUDE_CONFIG_DIR`, and Antigravity reads `transcript_full.jsonl` from its
+Gemini or CC Switch profiles. Profiles with only a binary Antigravity history
+database can still show the output of the current call. Availability depends on
+when the local CLI writes its records.
+
 The page shows task events, Markdown/folding, actual checks, review and whether
 changes are merely accepted or applied. Stop cancels the active managed process
 and ordinary descendants, preserving worktree, logs and native identity.

@@ -24,6 +24,14 @@ config = json.loads((root / 'control.json').read_text())
 args = sys.argv[1:]
 session = args[args.index('--resume') + 1] if '--resume' in args else args[args.index('--session-id') + 1]
 prompt = sys.stdin.read()
+if native := config.get('native_project'):
+    native_log = pathlib.Path(native) / (session + '.jsonl')
+    with native_log.open('a', encoding='utf-8') as log:
+        log.write(json.dumps({'type': 'assistant', 'sessionId': session,
+                              'message': {'role': 'assistant', 'content': 'Live session transcript'}}) + '\\n')
+        log.write(json.dumps({'sessionId': session, 'message': {'role': 'assistant', 'content': [
+            {'type': 'tool_use', 'id': 'test-read', 'name': 'Read'},
+        ]}}) + '\\n')
 with (root / 'calls.jsonl').open('a') as f:
     f.write(json.dumps({'args': args, 'prompt': prompt, 'session': session, 'cwd': str(pathlib.Path.cwd())}) + '\\n')
 if config.get('edit', True):
@@ -34,6 +42,13 @@ if config.get('child'):
     (root / 'child.pid').write_text(str(child.pid))
 if config.get('sleep'):
     time.sleep(60)
+while (root / 'hold-worker').exists():
+    time.sleep(0.05)
+if native:
+    with native_log.open('a', encoding='utf-8') as log:
+        log.write(json.dumps({'sessionId': session, 'message': {'role': 'user', 'content': [
+            {'type': 'tool_result', 'tool_use_id': 'test-read', 'content': 'fixture'},
+        ]}}) + '\\n')
 if config.get('fail'):
     print(json.dumps({'subtype': 'success', 'is_error': True, 'session_id': session,
                       'result': 'Prompt is too long · automatic compaction failed'}))
@@ -84,6 +99,10 @@ if backend == 'antigravity':
     prompt = json.loads(prompt)['message']['content']
 with (root / 'calls.jsonl').open('a', encoding='utf-8') as log:
     log.write(json.dumps({'requested': requested, 'prompt': prompt, 'cwd': str(worktree)}) + '\n')
+if backend == 'codex':
+    emit({'type': 'item.started', 'item': {'type': 'command_execution', 'command': 'PRIVATE_COMMAND_FIXTURE'}})
+else:
+    emit({'event': 'step_update', 'step_update': {'state': 'ACTIVE', 'tool_name': 'run_command'}})
 while (root / 'hold-worker').exists():
     time.sleep(0.05)
 if config.get('fail_after_start'):
@@ -231,6 +250,16 @@ class TaskTests(unittest.TestCase):
         cancelled = 'c' * 32
         try:
             wait_for(self.calls)
+            wait_for(lambda: api('/api/state')['worker'].get('task_stage') == 'command_running')
+            live = api('/api/state')
+            self.assertTrue(live['worker']['last_progress_at'])
+            self.assertNotIn('PRIVATE_COMMAND_FIXTURE', json.dumps(live))
+            records = api('/api/task/transcript')
+            self.assertEqual(records['rows'][0]['blocks'][0]['name'], 'command_execution')
+            self.assertNotIn('PRIVATE_COMMAND_FIXTURE', json.dumps(records))
+            with self.assertRaises(HTTPError) as unauthenticated:
+                api('/api/task/transcript', headers={'Authorization': ''})
+            self.assertEqual(unauthenticated.exception.code, 401)
             body = {'id': separate, 'kind': 'new', 'text': 'Independently check another file.'}
             with self.assertRaises(HTTPError) as denied:
                 api('/api/tasks', body, {'Origin': 'https://example.com'})
@@ -251,6 +280,7 @@ class TaskTests(unittest.TestCase):
             viewer = self.command('view.py', 'start')
             origin, token = viewer['url'].split('/#')
             wait_for(lambda: job_state(separate) == 'ready_for_review')
+            self.assertEqual(api('/api/state?task=' + separate)['worker'], {})
             api('/api/tasks', {'id': follow, 'kind': 'revise', 'snapshot': first['evidence']['snapshot'],
                                'text': 'Continue from the original worktree.'})
             wait_for(lambda: job_state(follow) == 'ready_for_review')
