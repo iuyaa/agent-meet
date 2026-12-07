@@ -32,7 +32,7 @@ import transcript
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 SKILL_VERSION = (WEB.parent / "VERSION").read_text(encoding="utf-8").strip()
-VIEW_PROTOCOL = 5
+VIEW_PROTOCOL = 6
 ASSETS = {"/": "index.html", "/app.js": "app.js", "/style.css": "style.css",
           "/vendor/marked-17.0.5.js": "vendor/marked-17.0.5.js",
           "/vendor/dompurify-3.4.17.js": "vendor/dompurify-3.4.17.js"}
@@ -58,6 +58,27 @@ def selected_room(room, selected):
     return row['room']
 
 
+def transcript_attempt(room):
+    area = task.directory(room)
+    with chat.database(room) as conn:
+        value = task.config(conn)
+        row = conn.execute("SELECT request_id, state FROM task_calls WHERE kind='run' ORDER BY rowid DESC LIMIT 1").fetchone()
+    running = bool(row and row['state'] == 'running' and value['state'] == 'running')
+    return area, value, task.run_directory(area, row['request_id']) if row else None, running
+
+
+def task_command_details(room, query):
+    step = query.get('step', [''])[0]
+    attempt = query.get('attempt', [''])[0]
+    if not step or len(step) > 128 or not attempt.isascii() or not attempt.isdecimal() or len(attempt) > 20:
+        raise ValueError('invalid task step')
+    _, value, directory, _ = transcript_attempt(room)
+    if int(attempt) != value['attempts']:
+        raise ValueError('task attempt changed')
+    fields = timeline.command_details(value.get('backend', 'claude'), value['native_session_id'], directory, step)
+    return {'fields': fields}
+
+
 def task_transcript(room, query):
     scope = query.get('scope', ['run'])[0]
     after = query.get('after', [None])[0]
@@ -68,15 +89,10 @@ def task_transcript(room, query):
     if any(value is not None and (not value.isascii() or not value.isdecimal() or len(value) > 20)
            for value in (after, before)) or (cursor is not None and len(cursor) != 40):
         raise ValueError('invalid transcript cursor')
-    area = task.directory(room)
-    with chat.database(room) as conn:
-        value = task.config(conn)
-        row = conn.execute("SELECT request_id, state FROM task_calls WHERE kind='run' ORDER BY rowid DESC LIMIT 1").fetchone()
-    running = bool(row and row['state'] == 'running' and value['state'] == 'running')
+    area, value, directory, running = transcript_attempt(room)
     options = {'after': int(after) if after else None, 'before': int(before) if before else None,
                'cursor': cursor, 'running': running}
     backend = value.get('backend', 'claude')
-    directory = task.run_directory(area, row['request_id']) if row else None
     if scope == 'history':
         data = transcript.read(backend, value['native_session_id'], area, directory, history=True, **options)
     else:
@@ -179,9 +195,10 @@ class Handler(BaseHTTPRequestHandler):
             url = urlsplit(self.path)
             query = parse_qs(url.query)
             selected = query.get('task', [None])[0]
-            if url.path == '/api/task/transcript':
+            if url.path in ('/api/task/transcript', '/api/task/transcript/command'):
                 try:
-                    self.respond(200, task_transcript(selected_room(self.server.room, selected), query))
+                    handler = task_command_details if url.path.endswith('/command') else task_transcript
+                    self.respond(200, handler(selected_room(self.server.room, selected), query))
                 except (chat.ChatError, ValueError):
                     self.respond(400, {'error': '当前页面无法读取该会话记录。'})
                 return

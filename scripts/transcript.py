@@ -18,6 +18,7 @@ import peer
 PAGE_BYTES = 256 * 1024
 MAX_FRAME_BYTES = 1024 * 1024
 TEXT_LIMIT = 6000
+COMMAND_TOOLS = {"command_execution", "Bash", "run_command", "run_shell_command"}
 LOOKUPS = OrderedDict()
 TOOL_NAME = re.compile(r"[a-zA-Z0-9_.:-]{1,70}\Z")
 PAGE_ROWS = 80
@@ -184,11 +185,83 @@ def message(role, content):
     return [{"kind": role, "text": text[:TEXT_LIMIT], "truncated": len(text) > TEXT_LIMIT}] if text else []
 
 
+def tool_call_key(call):
+    if isinstance(call, str) and 0 < len(call) <= 256:
+        return hashlib.sha256(call.encode("utf-8", errors="replace")).hexdigest()[:24]
+    return None
+
+
 def tool(name=None, *, status="", call=None):
     block = {"kind": "tool", "name": name if isinstance(name, str) and TOOL_NAME.fullmatch(name) else "", "status": status}
-    if isinstance(call, str) and 0 < len(call) <= 256:
-        block["call"] = hashlib.sha256(call.encode("utf-8", errors="replace")).hexdigest()[:24]
+    if key := tool_call_key(call):
+        block["call"] = key
     return [block]
+
+
+def shell_fields(record, *, combined="output"):
+    fields = {key: record[key] for key in ("stdout", "stderr") if isinstance(record.get(key), str)}
+    if not fields and isinstance(record.get(combined), str):
+        fields["output"] = record[combined]
+    return fields
+
+
+def command_fields(backend, origin, row, call):
+    if backend == "codex" and origin == "runner":
+        item = row.get("item")
+        if not isinstance(item, dict) or item.get("type") != "command_execution":
+            return {}
+        fields = shell_fields(item, combined="aggregated_output")
+        if isinstance(item.get("command"), str):
+            fields["command"] = item["command"]
+        return fields
+    if backend == "claude" and origin == "native" and call:
+        msg = row.get("message")
+        parts = msg.get("content") if isinstance(msg, dict) else None
+        if not isinstance(parts, list):
+            return {}
+        results = [p for p in parts if isinstance(p, dict) and p.get("type") == "tool_result"]
+        for part in parts:
+            if not isinstance(part, dict):
+                continue
+            if part.get("type") == "tool_use" and part.get("name") == "Bash" and tool_call_key(part.get("id")) == call:
+                params = part.get("input")
+                if isinstance(params, dict) and isinstance(params.get("command"), str):
+                    return {"command": params["command"]}
+            if part.get("type") == "tool_result" and tool_call_key(part.get("tool_use_id")) == call:
+                result = row.get("toolUseResult")
+                if len(results) == 1 and isinstance(result, dict) and (fields := shell_fields(result)):
+                    return fields
+                content = part.get("content")
+                if isinstance(content, str):
+                    return {"output": content}
+                if isinstance(content, list):
+                    texts = [p["text"] for p in content if isinstance(p, dict) and
+                             p.get("type") == "text" and isinstance(p.get("text"), str)]
+                    if texts:
+                        return {"output": "\n".join(texts)}
+        return {}
+    if backend == "antigravity" and origin == "runner":
+        step = row.get("step_update")
+        if not isinstance(step, dict) or step.get("tool_name") not in (None, "", "run_command", "run_shell_command"):
+            return {}
+        fields = shell_fields(step)
+        result = step.get("result", step.get("output"))
+        if isinstance(result, dict):
+            fields.update(shell_fields(result))
+        elif isinstance(result, str) and not fields:
+            fields["output"] = result
+        command = step.get("command")
+        if not isinstance(command, str):
+            for key in ("tool_args", "args", "input"):
+                params = step.get(key)
+                if isinstance(params, dict):
+                    command = params.get("CommandLine", params.get("command"))
+                    if isinstance(command, str):
+                        break
+        if isinstance(command, str):
+            fields["command"] = command
+        return fields
+    return {}
 
 
 def codex(row):
@@ -290,6 +363,12 @@ def runner(backend, row):
                     call = f"step:{index}" if type(index) is int and index >= 0 else None
                     stage = {"ACTIVE": "started", "DONE": "finished", "ERROR": "failed", "FAILED": "failed"}[state]
                     blocks = tool(name, status=stage, call=call)
+                    result = step.get("result")
+                    code = step.get("exit_code", result.get("exit_code") if isinstance(result, dict) else None)
+                    if stage != "started" and type(code) is int and name in (None, "", "run_command", "run_shell_command"):
+                        blocks[0]["exit_code"] = code
+                        if code:
+                            blocks[0]["status"] = "failed"
                     if not name:
                         blocks[0]["update_only"] = True
                     return blocks
@@ -365,6 +444,13 @@ def page(path, backend, *, origin, bounds=None, after=None, before=None, cursor=
             else:
                 blocks = NATIVE[backend](value) if origin == "native" else runner(backend, value)
             if blocks:
+                if from_start:
+                    for block in blocks:
+                        if block["kind"] == "tool":
+                            fields = command_fields(backend, origin, value, block.get("call"))
+                            if fields:
+                                frame = [offset, len(raw), hashlib.sha256(raw).hexdigest(), block.get("call")]
+                                block["command_refs"] = dict.fromkeys(fields, frame)
                 idx = value.get("step_index")
                 delta = blocks[0]["kind"] == "output_delta"
                 if delta:

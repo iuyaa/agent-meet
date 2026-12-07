@@ -1040,6 +1040,31 @@ h1 {
   color: var(--text-secondary);
 }
 
+.transcript-command > summary {
+  cursor: pointer;
+}
+
+.transcript-command-label {
+  margin-left: auto;
+  color: var(--accent);
+  font-size: 12px;
+}
+
+.transcript-command-body {
+  padding: 8px 10px 0;
+  min-width: 0;
+}
+
+.transcript-command-body h3 {
+  margin: 8px 0 4px;
+  font-size: 12px;
+}
+
+.transcript-command-body .terminal-pre {
+  max-height: 22em;
+  overflow: auto;
+}
+
 .transcript-tool-status {
   border-radius: 999px;
   padding: 1px 8px;

@@ -4,6 +4,11 @@
 
 Environment: Linux and Python 3.12. Runtime tools use only the Python standard library.
 
+## v0.20.1 Command and output details
+
+- Simulated logs cover Codex commands and combined output, separate Claude Bash streams, Antigravity command steps, and backfilling an older timeline index from its logs.
+- Chromium verifies expanding a live command and seeing its output on the same card after completion. Command details render as plain text.
+
 ## v0.20.0 Execution timeline and native session history
 
 - Simulated CLI events cover tool-state updates for all three backends, incremental refresh, older history pages and attempt boundaries. Recorded Antigravity CLI output verifies live rendering and replay without duplicates.

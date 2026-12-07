@@ -111,7 +111,9 @@ let browser;
     await entries.getByText('Live session transcript').waitFor({ timeout: 5000 });
     const card = entries.locator('.transcript-tool');
     await card.getByText('执行中').waitFor({ timeout: 5000 });
-    assert.match(await card.innerText(), /读取文件/);
+    assert.match(await card.innerText(), /运行命令/);
+    await card.click();
+    await entries.getByText('printf fixture', { exact: true }).waitFor({ timeout: 5000 });
   } finally {
     fs.unlinkSync(hold);
   }
@@ -124,6 +126,9 @@ let browser;
   const tool = page.locator('#transcript-entries .transcript-tool');
   await tool.getByText('已完成').waitFor();
   assert.equal(await tool.count(), 1);
+  const output = page.locator('#transcript-entries .transcript-command-body');
+  await output.getByText('<b>fixture stdout</b>', { exact: true }).waitFor();
+  assert.equal(await output.locator('b').count(), 0);
   await page.locator('#transcript-heading').click();
   assert.match(await page.locator('#transcript-heading').innerText(), /执行过程 · 1 步 · \d\d:\d\d/);
   await page.locator('#transcript-heading').click();

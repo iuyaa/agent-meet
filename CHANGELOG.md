@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.20.1 — Command details in the execution timeline
+
+- Expand a command card to see the original command and recorded output. Display separate stdout and stderr when the CLI provides them.
+- Load details on demand from the original logs and label truncated previews.
+- Rebuild older task indexes so existing logs can supply command details.
+
 ## 0.20.0 — Live execution timeline and native session history
 
 - Show the latest reported CLI activity, elapsed time and time since the last update.

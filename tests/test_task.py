@@ -30,7 +30,7 @@ if native := config.get('native_project'):
         log.write(json.dumps({'type': 'assistant', 'sessionId': session,
                               'message': {'role': 'assistant', 'content': 'Live session transcript'}}) + '\\n')
         log.write(json.dumps({'sessionId': session, 'message': {'role': 'assistant', 'content': [
-            {'type': 'tool_use', 'id': 'test-read', 'name': 'Read'},
+            {'type': 'tool_use', 'id': 'test-shell', 'name': 'Bash', 'input': {'command': 'printf fixture'}},
         ]}}) + '\\n')
 with (root / 'calls.jsonl').open('a') as f:
     f.write(json.dumps({'args': args, 'prompt': prompt, 'session': session, 'cwd': str(pathlib.Path.cwd())}) + '\\n')
@@ -47,7 +47,7 @@ while (root / 'hold-worker').exists():
 if native:
     with native_log.open('a', encoding='utf-8') as log:
         log.write(json.dumps({'sessionId': session, 'message': {'role': 'user', 'content': [
-            {'type': 'tool_result', 'tool_use_id': 'test-read', 'content': 'fixture'},
+            {'type': 'tool_result', 'tool_use_id': 'test-shell', 'content': '<b>fixture stdout</b>'},
         ]}}) + '\\n')
 if config.get('fail'):
     print(json.dumps({'subtype': 'success', 'is_error': True, 'session_id': session,
@@ -257,8 +257,10 @@ class TaskTests(unittest.TestCase):
             records = api('/api/task/transcript')
             self.assertEqual(records['rows'][0]['blocks'][0]['name'], 'command_execution')
             self.assertNotIn('PRIVATE_COMMAND_FIXTURE', json.dumps(records))
+            detail_path = '/api/task/transcript/command?attempt=1&step=' + records['rows'][0]['id']
+            self.assertEqual(api(detail_path)['fields']['command']['text'], 'PRIVATE_COMMAND_FIXTURE')
             with self.assertRaises(HTTPError) as unauthenticated:
-                api('/api/task/transcript', headers={'Authorization': ''})
+                api(detail_path, headers={'Authorization': ''})
             self.assertEqual(unauthenticated.exception.code, 401)
             body = {'id': separate, 'kind': 'new', 'text': 'Independently check another file.'}
             with self.assertRaises(HTTPError) as denied:

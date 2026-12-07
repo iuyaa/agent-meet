@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import sqlite3
 import tempfile
 import unittest
 from unittest import mock
@@ -196,12 +197,34 @@ class TranscriptTests(unittest.TestCase):
         self.assertEqual(delta["rows"][0]["id"], first["rows"][0]["id"])
         self.assertEqual(delta["rows"][0]["position"], first["rows"][0]["position"])
         self.assertEqual(delta["rows"][0]["blocks"][0], {
-            "kind": "tool", "name": "command_execution", "status": "failed", "exit_code": 3,
+            "kind": "tool", "name": "command_execution", "status": "failed", "exit_code": 3, "command_details": True,
         })
         self.assertNotIn("PRIVATE_COMMAND", json.dumps(delta))
+        details = timeline.command_details("codex", SESSION, self.run, delta["rows"][0]["id"])
+        self.assertEqual(details["command"], {"text": "PRIVATE_COMMAND", "truncated": False})
+        self.assertEqual(details["output"], {"text": "x" * timeline.DETAIL_LIMIT, "truncated": True})
+        # The old v0.20.0 index has a saved cursor but no detail references.
+        with sqlite3.connect(self.run / "timeline.sqlite") as conn:
+            block = dict(delta["rows"][0]["blocks"][0])
+            block.pop("command_details")
+            conn.execute("UPDATE step SET block=?", (json.dumps(block),))
+            conn.execute("PRAGMA user_version=0")
+        backfilled = timeline.read("codex", SESSION, self.area, self.run,
+                                   after=delta["after"], cursor=delta["cursor"])
+        self.assertFalse(backfilled["incremental"])
+        self.assertTrue(backfilled["rows"][0]["blocks"][0]["command_details"])
+        for _ in range(3):
+            if backfilled["closed"]:
+                break
+            backfilled = timeline.read("codex", SESSION, self.area, self.run,
+                                       after=backfilled["after"], cursor=backfilled["cursor"])
+        self.assertTrue(backfilled["closed"])
+        self.assertEqual(timeline.command_details("codex", SESSION, self.run, delta["rows"][0]["id"]), details)
+        backfilled = timeline.read("codex", SESSION, self.area, self.run)
         output.unlink()
         reloaded = timeline.read("codex", SESSION, self.area, self.run)
-        self.assertEqual(reloaded["rows"], delta["rows"])
+        self.assertEqual(reloaded["rows"], backfilled["rows"])
+        self.assertEqual(timeline.command_details("codex", SESSION, self.run, delta["rows"][0]["id"]), {})
         self.assertTrue(reloaded["closed"])
 
     def test_forward_reader_keeps_records_that_cross_a_page_boundary(self):
@@ -244,6 +267,27 @@ class TranscriptTests(unittest.TestCase):
         self.assertEqual(second["rows"][0]["blocks"][0]["name"], "Read")
         self.assertEqual(second["rows"][0]["blocks"][0]["status"], "finished")
         self.assertNotIn("PRIVATE_", json.dumps(second))
+        self.assertEqual(timeline.command_details("claude", SESSION, self.run, second["rows"][0]["id"]), {})
+
+    def test_claude_bash_reads_command_and_separate_output_streams(self):
+        _, file, _, _ = self.native_files()[1]
+        file.parent.mkdir(parents=True)
+        file.write_bytes(b"")
+        with transcript.capture(self.run, "claude", {"native_session_id": SESSION}, fresh=False):
+            with file.open("ab") as stream:
+                stream.write(encode({"message": {"role": "assistant", "content": [
+                    {"type": "tool_use", "name": "Bash", "id": "shell-call", "input": {"command": "printf hello"}},
+                ]}}))
+                stream.write(encode({"message": {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "shell-call", "is_error": True, "content": "unused"},
+                ]}, "toolUseResult": {"stdout": "hello", "stderr": "failed\n"}}))
+            page = timeline.read("claude", SESSION, self.area, self.run, running=True)
+        self.assertEqual(len(page["rows"]), 1)
+        self.assertNotIn("printf", json.dumps(page))
+        data = timeline.command_details("claude", SESSION, self.run, page["rows"][0]["id"])
+        self.assertEqual(data["command"]["text"], "printf hello")
+        self.assertEqual(data["stdout"]["text"], "hello")
+        self.assertEqual(data["stderr"]["text"], "failed\n")
 
     def test_agy_timeline_replays_tool_and_accumulated_text_by_sequence(self):
         output = self.run / "turn-001.result.json"
@@ -251,11 +295,11 @@ class TranscriptTests(unittest.TestCase):
         def update(index, state, **extra):
             return encode({"event": "step_update", "step_update": {"step_index": index, "state": state, **extra}})
 
-        output.write_bytes(update(1, "ACTIVE", tool_name="run_command") +
+        output.write_bytes(update(1, "ACTIVE", tool_name="run_command", tool_args={"CommandLine": "git status"}) +
                            update(2, "ACTIVE", step_type="agent_response", text_delta="开始"))
         first = timeline.read("antigravity", SESSION, self.area, self.run, running=True)
         with output.open("ab") as stream:
-            stream.write(update(1, "DONE", step_type="tool"))
+            stream.write(update(1, "DONE", step_type="tool", result={"stdout": "clean", "exit_code": 0}))
             stream.write(update(2, "DONE", step_type="agent_response", text_delta="完成"))
             stream.write(update(3, "ACTIVE", tool_name="view_file"))
         second = timeline.read("antigravity", SESSION, self.area, self.run, after=first["after"], cursor=first["cursor"])
@@ -264,6 +308,9 @@ class TranscriptTests(unittest.TestCase):
         self.assertEqual(text["text"], "开始完成")
         self.assertEqual(unfinished_tool["status"], "unreported")
         self.assertEqual(second["steps"], 2)
+        data = timeline.command_details("antigravity", SESSION, self.run, second["rows"][0]["id"])
+        self.assertEqual(data["command"]["text"], "git status")
+        self.assertEqual(data["stdout"]["text"], "clean")
         repeat = timeline.read("antigravity", SESSION, self.area, self.run,
                                after=second["after"], cursor=second["cursor"])
         self.assertEqual(repeat["rows"], [])

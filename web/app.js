@@ -945,7 +945,42 @@ function updateTranscriptHeading() {
   $('transcript-heading').textContent = label + count + duration;
 }
 
-function transcriptRow(row) {
+function commandAccordion(row, view, summary) {
+  const details = node('details', undefined, 'transcript-command');
+  const body = node('div', undefined, 'transcript-command-body');
+  summary.append(node('span', '命令与输出', 'transcript-command-label'));
+  details.append(summary, body);
+  const params = new URLSearchParams({ step: row.id, attempt: view.attempt });
+  if (selectedTask) params.set('task', selectedTask);
+  let loaded = false;
+  let loading = false;
+  details.addEventListener('toggle', async () => {
+    if (!details.open || loading || loaded) return;
+    loading = true;
+    body.textContent = '正在读取命令详情…';
+    try {
+      const { fields } = await (await api('/api/task/transcript/command?' + params)).json();
+      body.replaceChildren();
+      const labels = { command: '命令', stdout: '标准输出', stderr: '标准错误', output: '合并输出' };
+      for (const [name, label] of Object.entries(labels)) {
+        const field = fields[name];
+        if (!field) continue;
+        body.append(node('h3', label), node('pre', field.text || '（无内容）', 'terminal-pre'));
+        if (field.truncated) body.append(node('p', name === 'command' ? '仅显示命令开头' : '仅显示输出末尾', 'muted'));
+      }
+      if (!body.children.length) body.append(node('p', '原日志中已无法读取这条命令的详情。', 'muted'));
+      else if (!fields.output && !fields.stdout && !fields.stderr) body.append(node('p', 'CLI 暂未记录输出。', 'muted'));
+      loaded = true;
+    } catch (error) {
+      body.textContent = error.message;
+    } finally {
+      loading = false;
+    }
+  });
+  return details;
+}
+
+function transcriptRow(row, view) {
   const element = node('div', undefined, 'transcript-row');
   if (row.position !== undefined) element.dataset.position = row.position;
   for (const block of row.blocks) {
@@ -954,11 +989,11 @@ function transcriptRow(row) {
       const names = { command_execution: '运行命令', run_command: '运行命令', Bash: '运行命令',
         file_change: '修改文件', Edit: '修改文件', Write: '写入文件', Read: '读取文件',
         web_search: '网页搜索', mcp_tool_call: 'MCP 工具' };
-      const card = node('div', undefined, 'transcript-tool');
+      const card = node(block.command_details ? 'summary' : 'div', undefined, 'transcript-tool');
       card.append(node('strong', names[block.name] || block.name || '工具调用'),
         node('span', label, `transcript-tool-status ${block.status || ''}`));
       if (Number.isInteger(block.exit_code)) card.append(node('span', `退出码 ${block.exit_code}`, 'muted'));
-      element.append(card);
+      element.append(block.command_details ? commandAccordion(row, view, card) : card);
       continue;
     }
     const entry = node('section', undefined, 'transcript-message');
@@ -1006,7 +1041,11 @@ async function refreshTranscript(older = false) {
       } else if (existing && older) continue;
       const signature = JSON.stringify(row);
       if (existing?.signature === signature) continue;
-      const element = transcriptRow(row);
+      const element = transcriptRow(row, view);
+      if (existing?.element.querySelector('.transcript-command[open]')) {
+        const details = element.querySelector('.transcript-command');
+        if (details) details.open = true;
+      }
       view.rows.set(row.id, { element, row, signature });
       if (existing) existing.element.replaceWith(element);
       else if (data.source === 'timeline' && data.incremental && !older) {

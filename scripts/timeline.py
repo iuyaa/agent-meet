@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS feed (
 );
 """
 PAGE_ROWS = 80
+DETAIL_LIMIT = 24000
 TERMINAL_TOOL = {"finished", "failed", "unreported"}
 
 
@@ -44,9 +45,21 @@ def apply_block(conn, key, block, seq, incremental):
     if block.pop("update_only", False) and not prior:
         return seq
     if prior and block["kind"] == "tool":
+        previous_refs = prior.get("command_refs", {})
+        incoming_refs = block.get("command_refs", {})
         if prior["status"] in TERMINAL_TOOL and block["status"] == "started":
-            return seq
-        block["name"] = block["name"] or prior["name"]
+            block = dict(prior)
+            refs = {**incoming_refs, **previous_refs}
+        else:
+            refs = {**previous_refs, **incoming_refs}
+            if "stdout" in incoming_refs or "stderr" in incoming_refs:
+                refs.pop("output", None)
+            elif "output" in incoming_refs:
+                refs.pop("stdout", None)
+                refs.pop("stderr", None)
+            block["name"] = block["name"] or prior["name"]
+        if refs:
+            block["command_refs"] = refs
     if prior and block["kind"] == "output_delta" and incremental:
         text = prior["text"] + block["text"]
         block["text"] = text[-transcript.TEXT_LIMIT:]
@@ -86,6 +99,14 @@ def consume(conn, source, backend, session, area, directory, running, seq):
     return seq, True, page["closed"] and page["after"] == page["page_end"]
 
 
+def public_block(encoded):
+    block = json.loads(encoded)
+    references = block.pop("command_refs", None)
+    if block.get("kind") == "tool" and block["name"] in transcript.COMMAND_TOOLS and references:
+        block["command_details"] = True
+    return block
+
+
 def snapshot(conn, latest, key, after, before, cursor, closed):
     forward = cursor == key and after is not None and 0 <= after <= latest
     older = cursor == key and before is not None and 0 < before <= latest
@@ -99,8 +120,8 @@ def snapshot(conn, latest, key, after, before, cursor, closed):
     left = rows[0]["position"] if rows and not forward else None
     has_older = left and conn.execute("SELECT 1 FROM step WHERE position<? LIMIT 1", (left,)).fetchone()
     steps = conn.execute("SELECT count(*) FROM step WHERE kind='tool'").fetchone()[0]
-    return {"source": "timeline", "rows": [{"id": row["id"], "position": row["position"],
-                                             "blocks": [json.loads(row["block"])]} for row in rows],
+    return {"source": "timeline", "rows": [{"id": row["id"], "position": row["position"], "seq": row["seq"],
+                                             "blocks": [public_block(row["block"])]} for row in rows],
             "after": newest, "before": left if has_older else None, "cursor": key,
             "incremental": forward or older, "page_end": latest, "closed": closed, "steps": steps}
 
@@ -114,6 +135,11 @@ def read(backend, session, area, directory, *, running=False, after=None, before
         conn.executescript(SCHEMA)
         with conn:
             conn.execute("BEGIN IMMEDIATE")
+            if conn.execute("PRAGMA user_version").fetchone()[0] == 0:
+                # Earlier viewers saved the card state without log references.
+                # Invalidate their cursors so available source logs are re-read.
+                conn.execute("UPDATE feed SET cursor=''")
+                conn.execute("PRAGMA user_version=1")
             latest = conn.execute("SELECT coalesce(max(seq),0) FROM step").fetchone()[0]
             if backend == "claude":
                 latest, native, native_drained = consume(conn, "native", backend, session, area, directory, running, latest)
@@ -140,3 +166,51 @@ def read(backend, session, area, directory, *, running=False, after=None, before
             key = hashlib.sha256(os.fsencode(filename) +
                                  f":{info.st_dev}:{info.st_ino}:{revision}".encode()).hexdigest()[:40]
             return snapshot(conn, latest, key, after, before, cursor, closed)
+
+
+def command_details(backend, session, directory, step):
+    if not directory:
+        return {}
+    filename = directory / "timeline.sqlite"
+    if not filename.is_file():
+        return {}
+    with closing(sqlite3.connect(filename.as_uri() + "?mode=ro", uri=True, timeout=2)) as conn:
+        row = conn.execute("SELECT block FROM step WHERE id=? AND kind='tool'", (step,)).fetchone()
+    block = json.loads(row[0]) if row else {}
+    if block.get("name") not in transcript.COMMAND_TOOLS or not block.get("command_refs"):
+        return {}
+    origin = step.partition(":")[0]
+    if origin == "runner":
+        path = directory / "turn-001.result.json"
+    elif origin == "native":
+        path = transcript.native_source(backend, session)
+    else:
+        return {}
+    if not path or not path.is_file():
+        return {}
+    fields = {}
+    frames = {}
+    try:
+        with path.open("rb") as handle:
+            for name, reference in block["command_refs"].items():
+                if name not in ("command", "stdout", "stderr", "output"):
+                    continue
+                offset, length, digest, call = reference
+                if offset < 0 or not 0 < length <= transcript.MAX_FRAME_BYTES:
+                    continue
+                key = (offset, length, digest, call)
+                if key not in frames:
+                    handle.seek(offset)
+                    raw = handle.read(length)
+                    value = transcript.decode(raw) if hashlib.sha256(raw).hexdigest() == digest else {}
+                    frames[key] = transcript.command_fields(backend, origin, value, call)
+                value = frames[key].get(name)
+                if isinstance(value, str):
+                    text = value[:DETAIL_LIMIT] if name == "command" else value[-DETAIL_LIMIT:]
+                    fields[name] = {"text": text, "truncated": len(value) > DETAIL_LIMIT}
+    except OSError:
+        pass
+    # A later event may provide split streams after an earlier combined preview.
+    if "stdout" in fields or "stderr" in fields:
+        fields.pop("output", None)
+    return fields
