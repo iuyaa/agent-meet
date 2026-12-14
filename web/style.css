@@ -367,6 +367,40 @@ h1 {
   gap: 12px;
 }
 
+.task-call-summary {
+  margin-top: 10px;
+}
+
+.task-call-summary[hidden] {
+  display: none;
+}
+
+.task-call-summary .kpi-pill {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.task-call-details {
+  margin-top: 8px;
+  color: var(--text-secondary);
+}
+
+.task-call-details summary {
+  cursor: pointer;
+}
+
+#task-call-fields {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 8px 0;
+}
+
+#task-call-fields dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
 .stepper {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

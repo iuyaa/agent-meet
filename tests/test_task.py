@@ -28,7 +28,8 @@ if native := config.get('native_project'):
     native_log = pathlib.Path(native) / (session + '.jsonl')
     with native_log.open('a', encoding='utf-8') as log:
         log.write(json.dumps({'type': 'assistant', 'sessionId': session,
-                              'message': {'role': 'assistant', 'content': 'Live session transcript'}}) + '\\n')
+                              'message': {'role': 'assistant', 'model': 'claude-fixture',
+                                          'content': 'Live session transcript'}}) + '\\n')
         log.write(json.dumps({'sessionId': session, 'message': {'role': 'assistant', 'content': [
             {'type': 'tool_use', 'id': 'test-shell', 'name': 'Bash', 'input': {'command': 'printf fixture'}},
         ]}}) + '\\n')
@@ -54,6 +55,7 @@ if config.get('fail'):
                       'result': 'Prompt is too long · automatic compaction failed'}))
 else:
     print(json.dumps({'session_id': 'wrong-session' if config.get('wrong_session') else session,
+       'usage': {'input_tokens': 12, 'output_tokens': 5, 'cache_read_input_tokens': 0},
        'structured_output': {'status': config.get('status', 'ready_for_review'),
        'summary': '完成 **实现**，请主持人检查实际 diff。', 'tests': ['worker claims only'],
        'remaining_issues': []}}))
@@ -253,6 +255,9 @@ class TaskTests(unittest.TestCase):
             wait_for(lambda: api('/api/state')['worker'].get('task_stage') == 'command_running')
             live = api('/api/state')
             self.assertTrue(live['worker']['last_progress_at'])
+            started = next(event['body'] for event in live['events'] if event['kind'] == 'task_started')
+            self.assertLessEqual(started['enqueued_at'], started['dequeued_at'])
+            self.assertTrue(live['status']['run_metrics']['first_progress_at'])
             self.assertNotIn('PRIVATE_COMMAND_FIXTURE', json.dumps(live))
             records = api('/api/task/transcript')
             self.assertEqual(records['rows'][0]['blocks'][0]['name'], 'command_execution')

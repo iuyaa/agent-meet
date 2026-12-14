@@ -104,6 +104,7 @@ let browser;
     );
     const entries = page.locator('#transcript-entries');
     await entries.getByText('Live session transcript').waitFor({ timeout: 5000 });
+    await page.locator('#task-call-summary').getByText(/claude-fixture · 本轮会话/).waitFor({ timeout: 5000 });
     assert.doesNotMatch(await entries.innerText(), /Earlier native conversation/);
     await page.locator('#transcript-history').click();
     await entries.getByText('Earlier native conversation').waitFor({ timeout: 5000 });
@@ -120,11 +121,17 @@ let browser;
   const { stdout, error } = await completed;
   if (error) throw error;
   const first = JSON.parse(stdout);
+  assert.equal(first.run_metrics.usage.output, 5);
+  assert.equal(first.run_metrics.model.value, 'claude-fixture');
   await page.waitForFunction(
     () => document.getElementById('phase').textContent === '等待主持人验收',
   );
   const tool = page.locator('#transcript-entries .transcript-tool');
   await tool.getByText('已完成').waitFor();
+  assert.match(await page.locator('#task-call-summary').innerText(), /输入 Token\s+12/);
+  await page.locator('#task-call-details summary').click();
+  assert.match(await page.locator('#task-call-fields').innerText(), /dontAsk/);
+  assert.match(await page.locator('#task-call-fields').innerText(), /本次调用上限\s+20 秒/);
   assert.equal(await tool.count(), 1);
   const output = page.locator('#transcript-entries .transcript-command-body');
   await output.getByText('<b>fixture stdout</b>', { exact: true }).waitFor();

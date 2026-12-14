@@ -331,12 +331,15 @@ def model_response(args, directory, run_directory, info, prompt, turn, response_
                             if exchange_progress:
                                 exchange_progress.clear()
                             last_progress = now
+                            progress_at = chat.utc(time.time())
+                            if task_mode:
+                                info.setdefault("first_progress_at", progress_at)
                             stage = progress.stage if progress else None
                             stage_changed = stage and stage != info.get("task_stage")
                             if stage_changed:
                                 info["task_stage"] = stage
                             if stage_changed or reported_progress is None or now - reported_progress >= 2:
-                                publish(directory, info, "thinking", last_progress_at=chat.utc(time.time()))
+                                publish(directory, info, "thinking", last_progress_at=progress_at)
                                 reported_progress = now
                         if adaptive and now - last_progress >= IDLE_TIMEOUT:
                             raise chat.CallTimeout(f"{backend.title()} reported no turn progress for {IDLE_TIMEOUT}s; "
@@ -347,6 +350,7 @@ def model_response(args, directory, run_directory, info, prompt, turn, response_
                 finally:
                     if task_mode:
                         info["task_stage"] = "collecting_result"
+                        info["call_finished_at"] = chat.utc(time.time())
                     publish(directory, info, "running", child_pid=None)
         finally:
             if worker:

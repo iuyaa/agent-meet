@@ -4,6 +4,11 @@
 
 Environment: Linux and Python 3.12. Runtime tools use only the Python standard library.
 
+## v0.21.0 Task execution metrics
+
+- Verified current-attempt model and effort for Codex, model tiers from Antigravity startup events, and current model and usage for Claude.
+- Chromium verifies the task summary and call details. Reported zero counts are distinct from unavailable fields.
+
 ## v0.20.1 Command and output details
 
 - Simulated logs cover Codex commands and combined output, separate Claude Bash streams, Antigravity command steps, and backfilling an older timeline index from its logs.

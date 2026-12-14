@@ -25,6 +25,7 @@ import runtime
 import storage
 import taskgit
 import taskqueue
+import telemetry
 import transcript
 
 SCHEMA = """
@@ -108,6 +109,7 @@ def state(conn, room=None):
             "task_state": value["state"], "attempts": value["attempts"], "max_attempts": value["max_attempts"],
             "expires_at": chat.utc(room["expires"]), "applied": value.get("applied", False),
             "host_ops": bool(value.get("host_ops", False)),
+            "run_metrics": value.get("run_metrics"),
             "spec": value["spec"], "last_result": value.get("last_result"),
             "snapshot": value.get("snapshot"), "changed_files": value.get("changed_files", []),
             "stat": value.get("stat", ""), "accepted_snapshot": value.get("accepted_snapshot"),
@@ -345,9 +347,14 @@ def run_direct(args):
             begin(conn, args.request_id, "run", intent)
             new_claude = backend == "claude" and not value["session_started"] and not value["init"].get("session_id")
             value.update(state="running", attempts=value["attempts"] + 1, session_started=True,
-                         native_session_id=native_id)
+                         native_session_id=native_id, run_metrics=None)
             save(conn, value)
-            record(conn, value["main"], "started", args.request_id + ":start", {"attempt": value["attempts"], "feedback": value.get("feedback")})
+            enqueued_at = getattr(args, "enqueued_at", None)
+            dequeued_at = getattr(args, "dequeued_at", None)
+            record(conn, value["main"], "started", args.request_id + ":start",
+                   {"attempt": value["attempts"], "feedback": value.get("feedback"), "turn_timeout": args.turn_timeout,
+                    "enqueued_at": chat.utc(enqueued_at) if enqueued_at is not None else None,
+                    "dequeued_at": chat.utc(dequeued_at) if dequeued_at is not None else None})
         call_dir = run_directory(area, args.request_id)
         call_dir.mkdir(exist_ok=True)
         host_ops = bool(value.get("host_ops"))
@@ -374,20 +381,27 @@ def run_direct(args):
             peer.write_json(call_dir / "response.json", result)
             peer.publish(area, info, "running", task_stage="checking_changes")
             evidence = taskgit.inspect(value, area)
+            metrics = telemetry.collect(backend, info["native_session_id"], area, call_dir, value["model"])
+            metrics.update(telemetry.timing(info))
             with chat.database(args.room, write=True) as conn:
                 active(conn)
                 value = config(conn)
                 value.update(state=result["status"], last_result=result, native_session_id=info["native_session_id"],
+                             run_metrics=metrics,
                              **{k: evidence[k] for k in ("snapshot", "changed_files", "stat")})
                 save(conn, value)
                 record(conn, worker, "result", args.request_id + ":result", {"worker_report": result, "git": {k: evidence[k] for k in ("snapshot", "changed_files", "stat")}})
-                receipt = {"worker_report": result, "evidence": evidence, "log_directory": str(call_dir)}
+                receipt = {"worker_report": result, "evidence": evidence, "log_directory": str(call_dir),
+                           "run_metrics": metrics}
                 done(conn, args.request_id, receipt)
                 return {**receipt, "duplicate": False, "status": state(conn)}
         except (Exception, KeyboardInterrupt) as exc:
+            metrics = telemetry.collect(backend, info["native_session_id"], area, call_dir, value["model"])
+            metrics.update(telemetry.timing(info))
             with chat.database(args.room, write=True) as conn:
                 value = config(conn)
                 value["state"] = "failed"
+                value["run_metrics"] = metrics
                 if info.get("native_session_id"):
                     value["native_session_id"] = info["native_session_id"]
                 save(conn, value)

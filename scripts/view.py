@@ -27,12 +27,13 @@ import peer
 import processes
 import task  # Preload all installed protocol modules before releasing the viewer lease.
 import taskqueue
+import telemetry
 import timeline
 import transcript
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 SKILL_VERSION = (WEB.parent / "VERSION").read_text(encoding="utf-8").strip()
-VIEW_PROTOCOL = 6
+VIEW_PROTOCOL = 7
 ASSETS = {"/": "index.html", "/app.js": "app.js", "/style.css": "style.css",
           "/vendor/marked-17.0.5.js": "vendor/marked-17.0.5.js",
           "/vendor/dompurify-3.4.17.js": "vendor/dompurify-3.4.17.js"}
@@ -105,11 +106,32 @@ def snapshot(room):
         status = chat.state(conn)
         events = [chat.event(row) for row in conn.execute("SELECT * FROM events ORDER BY id")]
         if status.get("mode") == "task":
+            value = task.config(conn)
             worker = {}
+            area = task.directory(room)
+            progress = {}
+            if status["task_state"] == "running" or status.get("run_metrics") is None:
+                try:
+                    progress = peer.read_status(area)
+                except (OSError, ValueError):
+                    pass
+            if progress.get("task_attempt") != status["attempts"]:
+                progress = {}
             if status["task_state"] == "running" and status["phase"] != "closed":
-                progress = peer.read_status(task.directory(room))
-                if progress.get("task_attempt") == status["attempts"]:
-                    worker = {key: progress[key] for key in ("task_stage", "last_progress_at") if key in progress}
+                worker = {key: progress[key] for key in ("task_stage", "last_progress_at") if key in progress}
+            if status.get("run_metrics") is None:
+                call = conn.execute("SELECT request_id FROM task_calls WHERE kind='run' ORDER BY rowid DESC LIMIT 1").fetchone()
+                directory = task.run_directory(area, call["request_id"]) if call else None
+                status["run_metrics"] = telemetry.collect(status["backend"], value["native_session_id"], area, directory,
+                                                          value.get("model"), running=status["task_state"] == "running")
+                status["run_metrics"].update(telemetry.timing(progress))
+            host_ops = value.get("host_ops")
+            permissions = {"codex": "danger-full-access" if host_ops else "workspace-write",
+                           "claude": "dontAsk",
+                           "antigravity": "accept-edits + sandbox"}
+            status["execution"] = {"cwd": value.get("worktree"), "branch": value.get("branch"),
+                                   "mode": "host_ops" if host_ops else "worktree",
+                                   "permission_mode": permissions.get(status["backend"])}
             # Local log filenames, CLI configuration and native IDs stay private.
             def public(value):
                 if isinstance(value, dict):
@@ -120,7 +142,7 @@ def snapshot(room):
                 return value
             return public({"status": status, "events": events, "main": status["main"],
                            "reviewer": status["participants"][1], "model": {}, "worker": worker, "briefing": None,
-                           "task_queue": taskqueue.queue_state(task.config(conn))})
+                           "task_queue": taskqueue.queue_state(value)})
         if status.get("mode") == "group":
             settings = group.config(conn)
             workers = {}

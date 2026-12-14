@@ -178,6 +178,13 @@ latest progress event. Live stages reflect the events available from each CLI.
 Codex and Antigravity can report command or tool activity. Claude Code in JSON
 mode reports its result at the end of the call.
 
+The task header shows the model, reported reasoning effort, elapsed time and
+CLI-reported token counts. A requested model remains labeled as requested until
+a session or CLI report is available. **Call details** shows the execution path,
+permission mode, queue wait, first reported progress and call limit when known.
+The CLI task receipt includes the same reported model and token fields under
+`run_metrics`. Legacy tasks without timing measurements show an empty value.
+
 In **Execution transcript**, **This run** shows progress for the selected attempt.
 Tool updates stay on the same card when the CLI provides a call ID. Collapsing
 the panel leaves the step count and elapsed time visible. The local viewer

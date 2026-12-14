@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.21.0 — Task execution metrics
+
+- Show the model, reported reasoning effort, elapsed time, and input, output, cached and reasoning token counts in the task header.
+- Show the execution directory, branch, permission mode, queue wait, first reported progress and call time limit in the call details.
+- Include model and token information in the task receipt under `run_metrics`. Label requested values and reported values by source.
+
 ## 0.20.1 — Command details in the execution timeline
 
 - Expand a command card to see the original command and recorded output. Display separate stdout and stderr when the CLI provides them.

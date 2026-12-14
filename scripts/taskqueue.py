@@ -49,7 +49,11 @@ def database(root):
             conn.execute('''CREATE TABLE IF NOT EXISTS jobs (
                 id TEXT PRIMARY KEY, origin TEXT NOT NULL, state TEXT NOT NULL,
                 anchor TEXT NOT NULL, project TEXT NOT NULL, sender TEXT NOT NULL,
-                title TEXT NOT NULL, intent TEXT NOT NULL, room TEXT, reason TEXT)''')
+                title TEXT NOT NULL, intent TEXT NOT NULL, room TEXT, reason TEXT, enqueued_at REAL)''')
+            if not any(column['name'] == 'enqueued_at' for column in conn.execute('PRAGMA table_info(jobs)')):
+                conn.execute('BEGIN IMMEDIATE')
+                if not any(column['name'] == 'enqueued_at' for column in conn.execute('PRAGMA table_info(jobs)')):
+                    conn.execute('ALTER TABLE jobs ADD COLUMN enqueued_at REAL')
             yield conn
     finally:
         conn.close()
@@ -59,8 +63,9 @@ def enqueue(root, job, origin, room, value, title, intent):
     room = str(Path(room).resolve())
     encoded = json.dumps(intent, ensure_ascii=False, sort_keys=True)
     with database(root) as conn:
-        conn.execute('''INSERT OR IGNORE INTO jobs VALUES (?,?,'queued',?,?,?,?,?,NULL,NULL)''',
-                     (job, origin, room, value['source'], value['main'], title, encoded))
+        conn.execute('''INSERT OR IGNORE INTO jobs
+            (id,origin,state,anchor,project,sender,title,intent,enqueued_at) VALUES (?,?,'queued',?,?,?,?,?,?)''',
+                     (job, origin, room, value['source'], value['main'], title, encoded, time.time()))
         row = conn.execute('SELECT * FROM jobs WHERE id=?', (job,)).fetchone()
         if (row['origin'], row['anchor'], row['intent']) != (origin, room, encoded):
             chat.fail('任务请求已存在，请重新提交。')
@@ -199,7 +204,7 @@ def claim(root, cli_job=None):
             if cli_job is not None and row['id'] != cli_job:
                 return None
             conn.execute("UPDATE jobs SET state='running',reason=NULL WHERE id=?", (row['id'],))
-            return row
+            return {**row, 'dequeued_at': time.time()}
     return None
 
 
@@ -254,7 +259,9 @@ def run_cli(args):
                     with peer.participant_lock(root / 'dispatch'):
                         row = claim(root, job)
                         if row:
-                            result = retry_before_call(root, row, lambda: task.run_direct(args))
+                            run_args = argparse.Namespace(**{**vars(args), 'enqueued_at': row['enqueued_at'],
+                                                              'dequeued_at': row['dequeued_at']})
+                            result = retry_before_call(root, row, lambda: task.run_direct(run_args))
                             if result is not None:
                                 return result
                 except peer.AlreadyRunning:
@@ -290,6 +297,7 @@ def execute_web(root, row):
     with database(root) as conn:
         conn.execute('UPDATE jobs SET room=? WHERE id=?', (room, row['id']))
     return task.run_direct(argparse.Namespace(room=room, request_id='web-' + row['id'], turn_timeout=900,
+                                             enqueued_at=row['enqueued_at'], dequeued_at=row['dequeued_at'],
                                              web_feedback=intent if intent['kind'] == 'revise' else None,
                                              retry_attempts=intent['attempts'] if intent['kind'] == 'retry' else None))
 

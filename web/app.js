@@ -1086,6 +1086,53 @@ for (const [id, scope] of [['transcript-current', 'run'], ['transcript-history',
 $('task-transcript').addEventListener('toggle', () => refreshTranscript());
 $('transcript-older').addEventListener('click', () => refreshTranscript(true));
 
+let metricsSignature;
+
+function renderCallMetrics(s, lastStarted) {
+  const metrics = s.run_metrics || {};
+  const usage = metrics.usage || {};
+  const execution = s.execution || {};
+  const start = lastStarted?.body || {};
+  const basis = { cli: 'CLI 上报', session: '本轮会话', model_tier: '模型档位' };
+  const describe = (value, requested) => value
+    ? `${value.value} · ${basis[value.source] || '本轮记录'}`
+    : requested ? `${requested} · 指定值` : '未上报';
+  const duration = (from, to) => {
+    const end = Date.parse(to);
+    return Number.isFinite(end) && end >= Date.parse(from) ? formatElapsed(from, end) : '—';
+  };
+  const summary = [
+    ['模型', describe(metrics.model, metrics.requested_model)],
+    ['推理级别', describe(metrics.effort)],
+    ['本轮耗时', runDuration || '—'],
+    ...Object.entries({ input: '输入', output: '输出', cached: '缓存命中', reasoning: '推理' })
+      .map(([key, name]) => [name + ' Token', Number.isInteger(usage[key]) ? usage[key].toLocaleString() : '未上报']),
+  ];
+  const fields = [
+    ['执行目录', execution.cwd || '—'],
+    ['分支', execution.branch || '—'],
+    ['执行范围', execution.mode === 'host_ops' ? '直接在原项目运行' : '隔离工作树'],
+    ['CLI 权限模式', execution.permission_mode || '—'],
+    ['指定模型', metrics.requested_model || '沿用 CLI 设置'],
+    ['排队时间', duration(start.enqueued_at, start.dequeued_at)],
+    ['启动后首条进展', duration(metrics.call_started_at, metrics.first_progress_at)],
+    ['CLI 执行耗时', duration(metrics.call_started_at, metrics.call_finished_at)],
+    ['本次调用上限', Number.isInteger(start.turn_timeout) ? `${start.turn_timeout} 秒` : '—'],
+  ];
+  const signature = JSON.stringify([summary, fields]);
+  if (metricsSignature === signature) return;
+  metricsSignature = signature;
+  const bar = $('task-call-summary');
+  bar.hidden = false;
+  bar.replaceChildren(...summary.map(([label, text]) => {
+    const item = node('span', undefined, 'kpi-pill');
+    item.append(document.createTextNode(label + ' '), node('strong', text));
+    return item;
+  }));
+  $('task-call-fields').replaceChildren(...fields.flatMap(([label, text]) => [node('dt', label), node('dd', text)]));
+  $('task-call-details').hidden = false;
+}
+
 function renderTask(data) {
   const s = data.status;
   if (!transcriptView || transcriptView.attempt !== s.attempts) resetTranscript(transcriptView?.scope, s.attempts);
@@ -1143,6 +1190,7 @@ function renderTask(data) {
   const finishedAt = Date.parse(lastResult?.created);
   runDuration = elapsed || (finishedAt >= startedAt ? formatElapsed(lastStarted.created, finishedAt) : '');
   updateTranscriptHeading();
+  renderCallMetrics(s, lastStarted);
   const stage = running ? taskStageLabels[data.worker?.task_stage] || '等待进展上报' : '';
   const sinceProgress = running ? formatElapsed(data.worker?.last_progress_at) : '';
   $('activity').textContent =

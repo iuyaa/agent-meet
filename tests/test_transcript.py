@@ -10,6 +10,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import transcript
 import timeline
+import telemetry
 
 
 SESSION = "12345678-1234-4321-8abc-123456781234"
@@ -62,6 +63,36 @@ class TranscriptTests(unittest.TestCase):
             ("antigravity", self.root / f"gemini/antigravity-cli/brain/{SESSION}/.system_generated/logs/transcript_full.jsonl", {},
              None),
         )
+
+    def test_codex_metadata_uses_the_current_attempt_and_reported_token_counts(self):
+        _, native, header, _ = self.native_files()[0]
+        native.parent.mkdir(parents=True)
+        native.write_bytes(encode(header) + encode({
+            "type": "turn_context", "payload": {"model": "older-model", "effort": "low"},
+        }))
+        with transcript.capture(self.run, "codex", {"native_session_id": SESSION}, fresh=False):
+            previous = telemetry.collect("codex", SESSION, self.area, self.run, "requested-model", running=True)
+            self.assertNotIn("model", previous)
+            self.assertNotIn("effort", previous)
+            with native.open("ab") as stream:
+                stream.write(encode({"type": "turn_context", "payload": {"model": "current-model", "effort": "high"}}))
+            (self.run / "turn-001.result.json").write_bytes(encode({
+                "type": "turn.completed", "usage": {"input_tokens": 19, "output_tokens": 0, "cached_input_tokens": 7},
+            }))
+        result = telemetry.collect("codex", SESSION, self.area, self.run, "requested-model")
+        self.assertEqual(result["model"], {"value": "current-model", "source": "session"})
+        self.assertEqual(result["effort"], {"value": "high", "source": "session"})
+        self.assertEqual(result["usage"], {"input": 19, "output": 0, "cached": 7})
+
+    def test_antigravity_reports_model_tier_and_final_usage_separately(self):
+        path = self.run / "turn-001.result.json"
+        path.write_bytes(encode({"event": "init", "init": {"model": "gemini-4-carbon-medium"}})
+                         + encode({"event": "step_update", "step_update": {"usage": {"thinking_tokens": 100}}})
+                         + encode({"event": "result", "result": {"usage": {"thinking_tokens": 8, "cache_read_tokens": 2}}}))
+        result = telemetry.collect("antigravity", SESSION, self.area, self.run, None)
+        self.assertEqual(result["model"], {"value": "gemini-4-carbon-medium", "source": "cli"})
+        self.assertEqual(result["effort"], {"value": "medium", "source": "model_tier"})
+        self.assertEqual(result["usage"], {"reasoning": 8, "cached": 2})
 
     def test_all_three_read_the_bound_session_and_keep_the_attempt_range(self):
         for backend, file, header, make_message in self.native_files():

@@ -388,7 +388,7 @@ def matches(handle, info, bound):
 
 
 def page(path, backend, *, origin, bounds=None, after=None, before=None, cursor=None, closed=False,
-         session=None, from_start=False):
+         session=None, from_start=False, observe=None):
     """Read a bounded window. The boundary hash detects in-place export rewrites."""
     with path.open("rb") as handle:
         info = os.fstat(handle.fileno())
@@ -441,6 +441,9 @@ def page(path, backend, *, origin, bounds=None, after=None, before=None, cursor=
             value = decode(raw)
             if session and value.get("sessionId") not in (None, session):
                 blocks = []
+            elif observe:
+                observe(value)
+                blocks = []
             else:
                 blocks = NATIVE[backend](value) if origin == "native" else runner(backend, value)
             if blocks:
@@ -477,7 +480,7 @@ def page(path, backend, *, origin, bounds=None, after=None, before=None, cursor=
 
 
 def read(backend, session, area, directory, *, history=False, after=None, before=None, cursor=None,
-         running=False, source=None, from_start=False):
+         running=False, source=None, from_start=False, observe=None):
     if backend not in NATIVE:
         return None
     from_path = directory / "turn-001.result.json" if directory else None
@@ -492,7 +495,7 @@ def read(backend, session, area, directory, *, history=False, after=None, before
         if started:
             session = started(from_path, area, {"task_mode": True})
     live = running and bool(meta) and "end" not in meta and capture_active(directory)
-    options = {"after": after, "before": before, "cursor": cursor, "from_start": from_start}
+    options = {"after": after, "before": before, "cursor": cursor, "from_start": from_start, "observe": observe}
     native_page = None
     try:
         native = native_source(backend, session) if source != "runner" else None
